@@ -1180,11 +1180,12 @@ namespace usylibpp::strings {
                    : c;
     }
 
-    template <detail::SupportedChar Char>
-    [[nodiscard]] constexpr size_t find_ascii_icase(
-        std::basic_string_view<Char> haystack,
-        std::basic_string_view<Char> needle
-    ) noexcept {
+    template <types::is_basic_string_view SV1, types::is_basic_string_view SV2>
+        requires std::same_as<types::string_view_char_t<SV1>, types::string_view_char_t<SV2>>
+    [[nodiscard]] constexpr size_t find_ascii_icase(const SV1& haystack_in, const SV2& needle_in) noexcept {
+        using Char = types::string_view_char_t<SV1>;
+        const std::basic_string_view<Char> haystack{haystack_in};
+        const std::basic_string_view<Char> needle{needle_in};
         if (needle.empty()) return 0;
         if (needle.size() > haystack.size()) return std::basic_string_view<Char>::npos;
         const size_t limit = haystack.size() - needle.size();
@@ -1198,11 +1199,10 @@ namespace usylibpp::strings {
         return std::basic_string_view<Char>::npos;
     }
 
-    template <detail::SupportedChar Char>
-    [[nodiscard]] constexpr bool contains_ascii_icase(
-        std::basic_string_view<Char> haystack,
-        std::basic_string_view<Char> needle
-    ) noexcept {
+    template <types::is_basic_string_view SV1, types::is_basic_string_view SV2>
+        requires std::same_as<types::string_view_char_t<SV1>, types::string_view_char_t<SV2>>
+    [[nodiscard]] constexpr bool contains_ascii_icase(const SV1& haystack, const SV2& needle) noexcept {
+        using Char = types::string_view_char_t<SV1>;
         return find_ascii_icase(haystack, needle) != std::basic_string_view<Char>::npos;
     }
 
