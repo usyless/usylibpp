@@ -104,5 +104,16 @@ namespace usylibpp::windows::darkmode {
         static std::once_flag once;
         std::call_once(once, internal::init_dark_mode_once);
     }
+
+    [[nodiscard]] inline bool is_apps_dark_theme() noexcept {
+        DWORD val = 1;
+        DWORD sz = sizeof(val);
+        if (RegGetValueW(HKEY_CURRENT_USER,
+                         L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                         L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS) {
+            return val == 0;
+        }
+        return false;
+    }
 }
 #endif

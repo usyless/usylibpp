@@ -198,5 +198,35 @@ inline bool write_file_bytes(const wchar_t* path, std::string_view data) noexcep
     }
     return true;
 }
+
+inline bool write_file_bytes_atomic(const std::filesystem::path& path, std::string_view data) {
+    strings::FixedWString<512> tmp_stack;
+    std::wstring tmp_heap;
+    const auto pid = strings::to_fixed_wstr(GetCurrentProcessId());
+    const auto tid = strings::to_fixed_wstr(GetCurrentThreadId());
+    const std::wstring_view pview = path.native();
+    const wchar_t* tmp_ptr = nullptr;
+    if (pview.size() + 5 + pid.size() + 1 + tid.size() <= strings::FixedWString<512>::capacity()) {
+        tmp_stack.assign(pview, L".tmp.", pid, L'.', tid);
+        tmp_ptr = tmp_stack.c_str();
+    } else {
+        tmp_heap = strings::concat_wide(pview, L".tmp.", pid, L'.', tid);
+        tmp_ptr = tmp_heap.c_str();
+    }
+
+    if (!write_file_bytes(tmp_ptr, data)) {
+        const DWORD err = GetLastError();
+        DeleteFileW(tmp_ptr);
+        SetLastError(err);
+        return false;
+    }
+    if (MoveFileExW(tmp_ptr, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+        return true;
+    }
+    const DWORD err = GetLastError();
+    DeleteFileW(tmp_ptr);
+    SetLastError(err);
+    return false;
+}
 }
 #endif

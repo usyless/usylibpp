@@ -281,6 +281,19 @@ namespace usylibpp::windows {
         return ok;
     }
 
+    inline void attach_parent_console_if_present() noexcept {
+        const HANDLE out_h = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (out_h != nullptr && out_h != INVALID_HANDLE_VALUE && GetFileType(out_h) != FILE_TYPE_UNKNOWN) {
+            return;
+        }
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE* f_out = nullptr;
+            FILE* f_err = nullptr;
+            freopen_s(&f_out, "CONOUT$", "w", stdout);
+            freopen_s(&f_err, "CONOUT$", "w", stderr);
+        }
+    }
+
     /**
      * Make sure to pass in just the name without the extension
      * Checks both the current directory and the PATH
