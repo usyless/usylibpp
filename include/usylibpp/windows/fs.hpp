@@ -220,10 +220,17 @@ inline bool write_file_bytes_atomic(const std::filesystem::path& path, std::stri
         SetLastError(err);
         return false;
     }
-    if (MoveFileExW(tmp_ptr, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
-        return true;
+    DWORD err = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (MoveFileExW(tmp_ptr, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+            return true;
+        }
+        err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION && err != ERROR_ACCESS_DENIED) {
+            break;
+        }
+        Sleep(15);
     }
-    const DWORD err = GetLastError();
     DeleteFileW(tmp_ptr);
     SetLastError(err);
     return false;

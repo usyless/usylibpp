@@ -104,8 +104,14 @@ namespace usylibpp::windows::darkmode {
         static std::once_flag once;
         std::call_once(once, internal::init_dark_mode_once);
     }
+}
+#endif
 
-    [[nodiscard]] inline bool is_apps_dark_theme() noexcept {
+#ifdef _WIN32
+#include <windows.h>
+
+namespace usylibpp::windows::darkmode {
+    [[nodiscard]] inline bool is_apps_dark_theme(bool default_dark = false) noexcept {
         DWORD val = 1;
         DWORD sz = sizeof(val);
         if (RegGetValueW(HKEY_CURRENT_USER,
@@ -113,7 +119,7 @@ namespace usylibpp::windows::darkmode {
                          L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS) {
             return val == 0;
         }
-        return false;
+        return default_dark;
     }
 }
 #endif
