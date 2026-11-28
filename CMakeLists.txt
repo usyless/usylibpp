@@ -280,6 +280,23 @@ This includes windows.h along with various other headers, but enables all of the
             target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_WINDOWS_IMAGING")
         endif()
 
+        set(USYLIBPP_ENABLE_WINDOWS_HID
+            OFF
+            CACHE BOOL
+            "Enable Windows HID enumeration and handle helpers (links hid and setupapi)"
+        )
+
+        message(STATUS "Windows HID helpers (USYLIBPP_ENABLE_WINDOWS_HID): ${USYLIBPP_ENABLE_WINDOWS_HID}")
+
+        if(USYLIBPP_ENABLE_WINDOWS_HID)
+            if(NOT USYLIBPP_ENABLE_WIL)
+                message(FATAL_ERROR "USYLIBPP_ENABLE_WINDOWS_HID requires USYLIBPP_ENABLE_WIL")
+            endif()
+
+            target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_WINDOWS_HID")
+            target_link_libraries(usylibpp_usylibpp INTERFACE hid setupapi)
+        endif()
+
         set(USYLIBPP_ENABLE_VOIDTOOLS_EVERYTHING
             OFF
             CACHE BOOL

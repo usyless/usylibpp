@@ -8,6 +8,7 @@ namespace usylibpp {
         namespace images {}
         namespace darkmode {}
         namespace fs {}
+        namespace hid {}
         namespace http {}
         namespace updater {}
     }

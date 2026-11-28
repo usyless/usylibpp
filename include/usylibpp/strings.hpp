@@ -1173,4 +1173,50 @@ namespace usylibpp::strings {
         return to_fixed_string<wchar_t, N>(val, precision);
     }
 
+    template <detail::SupportedChar Char>
+    [[nodiscard]] constexpr Char fold_ascii_lower(Char c) noexcept {
+        return (c >= static_cast<Char>('A') && c <= static_cast<Char>('Z'))
+                   ? static_cast<Char>(c + (static_cast<Char>('a') - static_cast<Char>('A')))
+                   : c;
+    }
+
+    template <detail::SupportedChar Char>
+    [[nodiscard]] constexpr size_t find_ascii_icase(
+        std::basic_string_view<Char> haystack,
+        std::basic_string_view<Char> needle
+    ) noexcept {
+        if (needle.empty()) return 0;
+        if (needle.size() > haystack.size()) return std::basic_string_view<Char>::npos;
+        const size_t limit = haystack.size() - needle.size();
+        for (size_t i = 0; i <= limit; ++i) {
+            size_t j = 0;
+            while (j < needle.size() && fold_ascii_lower(haystack[i + j]) == fold_ascii_lower(needle[j])) {
+                ++j;
+            }
+            if (j == needle.size()) return i;
+        }
+        return std::basic_string_view<Char>::npos;
+    }
+
+    template <detail::SupportedChar Char>
+    [[nodiscard]] constexpr bool contains_ascii_icase(
+        std::basic_string_view<Char> haystack,
+        std::basic_string_view<Char> needle
+    ) noexcept {
+        return find_ascii_icase(haystack, needle) != std::basic_string_view<Char>::npos;
+    }
+
+    [[nodiscard]] inline std::optional<long> parse_long(std::wstring_view sv) noexcept {
+        if (sv.empty() || sv.size() >= 32) return std::nullopt;
+        FixedString<32> ascii;
+        for (const wchar_t c : sv) {
+            if (c > 0x7F) return std::nullopt;
+            ascii.push_back(static_cast<char>(c));
+        }
+        long val = 0;
+        const auto [ptr, ec] = std::from_chars(ascii.data(), ascii.data() + ascii.size(), val);
+        if (ec != std::errc{} || ptr != ascii.data() + ascii.size()) return std::nullopt;
+        return val;
+    }
+
 }

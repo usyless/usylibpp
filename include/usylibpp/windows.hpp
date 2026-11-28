@@ -19,6 +19,7 @@
 #include <knownfolders.h>
 #include <shlobj.h>
 #include "windows/strings.hpp"
+#include "strings.hpp"
 #endif
 #include "types.hpp"
 
@@ -387,6 +388,23 @@ namespace usylibpp::windows {
     }
 
     #ifdef USYLIBPP_ENABLE_WIL
+    [[nodiscard]] inline std::string win32_error_utf8(DWORD err) {
+        LPWSTR msg = nullptr;
+        const DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+        const DWORD len = FormatMessageW(flags, nullptr, err, 0, reinterpret_cast<LPWSTR>(&msg), 0, nullptr);
+        const auto free_msg = wil::scope_exit([msg] noexcept {
+            if (msg != nullptr) LocalFree(msg);
+        });
+        std::wstring_view sv;
+        if (len > 0 && msg != nullptr) {
+            sv = std::wstring_view{msg, len};
+            while (!sv.empty() && (sv.back() == L'\r' || sv.back() == L'\n' || sv.back() == L' ')) {
+                sv.remove_suffix(1);
+            }
+        }
+        return sv.empty() ? strings::concat_utf8("WinError ", strings::to_fixed_str(err)) : strings::to_utf8(sv);
+    }
+
     template <bool ComInitialised = false>
     struct TaskbarProgress {
         COMWrapper<ComInitialised> COM{COINIT_MULTITHREADED | COINIT_DISABLE_OLE1DDE};

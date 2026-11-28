@@ -55,6 +55,10 @@
 #include "windows/images.hpp" // IWYU pragma: export
 #endif
 
+#ifdef USYLIBPP_ENABLE_WINDOWS_HID
+#include "windows/hid.hpp" // IWYU pragma: export
+#endif
+
 #ifdef USYLIBPP_ENABLE_TASK_DIALOG_DARK_MODE
 #include "windows/darkmode.hpp" // IWYU pragma: export
 #include "windows/task_dialog.hpp" // IWYU pragma: export

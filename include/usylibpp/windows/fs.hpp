@@ -180,5 +180,23 @@ inline void walk_directory(T&& _root, CB&& cb) {
     if (!root.empty())
         _walk_directory<opts>(std::move(root), std::forward<CB>(cb), wrapper);
 }
+
+inline bool write_file_bytes(const wchar_t* path, std::string_view data) noexcept {
+    if (path == nullptr) return false;
+    const wil::unique_hfile h{CreateFileW(
+        path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    if (!h) return false;
+    size_t written_total = 0;
+    while (written_total < data.size()) {
+        const size_t remaining = data.size() - written_total;
+        const auto chunk = static_cast<DWORD>(remaining > 0x7FFF'FFFFu ? 0x7FFF'FFFFu : remaining);
+        DWORD wrote = 0;
+        if (!WriteFile(h.get(), data.data() + written_total, chunk, &wrote, nullptr) || wrote == 0) {
+            return false;
+        }
+        written_total += wrote;
+    }
+    return true;
+}
 }
 #endif
