@@ -7,6 +7,8 @@
 #include <shobjidl.h>
 #include <wil/resource.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -173,7 +175,18 @@ public:
         {
             const std::scoped_lock lk{m_};
             if (stopping_) return;
-            if (!pending_.insert(id).second) return;
+            if (!pending_.insert(id).second) {
+                // If already queued (e.g. from an earlier neighbour prefetch), promote it to the front
+                // so it is decoded immediately and cannot be evicted from the back of the queue.
+                if (const auto qit = std::ranges::find(queue_, id, &Req::id); qit != queue_.end()) {
+                    Req existing = std::move(*qit);
+                    queue_.erase(qit);
+                    if (px > existing.px) existing.px = px;
+                    existing.path = path;
+                    queue_.push_front(std::move(existing));
+                }
+                return;
+            }
             queue_.push_front({.id = id, .path = path, .px = px, .gen = clear_gen_});
             while (queue_.size() > (full_ ? 6u : 64u)) {
                 pending_.erase(queue_.back().id);
@@ -181,6 +194,15 @@ public:
             }
         }
         cv_.notify_one();
+    }
+
+    [[nodiscard]] bool is_pending(uint64_t id) const {
+        const std::scoped_lock lk{m_};
+        return pending_.contains(id);
+    }
+
+    [[nodiscard]] bool has_done() const noexcept {
+        return has_done_.load(std::memory_order_acquire);
     }
 
     ID2D1Bitmap1* get(uint64_t id, UINT* out_px = nullptr) {
@@ -200,6 +222,7 @@ public:
         {
             const std::scoped_lock lk{m_};
             done_scratch_.swap(done_);
+            has_done_.store(false, std::memory_order_release);
         }
         for (auto& d : done_scratch_) {
             if (d.pixels.empty() || d.w == 0 || d.h == 0 || d.w > 16384u || d.h > 16384u ||
@@ -259,6 +282,7 @@ public:
             queue_.clear();
             done_.clear();
             done_.shrink_to_fit();
+            has_done_.store(false, std::memory_order_release);
         }
         done_scratch_.clear();
         done_scratch_.shrink_to_fit();
@@ -339,6 +363,7 @@ private:
                 if (!stopping_ && r.gen == clear_gen_) {
                     pending_.erase(r.id);
                     done_.push_back(std::move(d));
+                    has_done_.store(true, std::memory_order_release);
                     notify_hwnd = notify_;
                     notify_msg = msg_;
                 }
@@ -403,12 +428,13 @@ private:
 
     HWND notify_ = nullptr;
     UINT msg_ = 0;
-    std::mutex m_;
+    mutable std::mutex m_;
     std::condition_variable cv_;
     std::deque<Req> queue_;
     std::unordered_set<uint64_t> pending_;
     std::vector<Done> done_;
     std::vector<Done> done_scratch_;
+    std::atomic<bool> has_done_{false};
     uint64_t clear_gen_ = 0;
     bool stopping_ = false;
     std::vector<std::jthread> workers_;
