@@ -67,6 +67,7 @@ set_tracked_cache_version(USYLIBPP_EVERYTHING_EXE_VERSION "1.5.0.1424b" "Voidtoo
 set_tracked_cache_version(USYLIBPP_MIMALLOC_VERSION "v3.7.2" "Version (git tag/branch) to use for mimalloc")
 set_tracked_cache_version(USYLIBPP_SQLITE_YEAR "2026" "SQLite amalgamation release year")
 set_tracked_cache_version(USYLIBPP_SQLITE_VERSION "3540100" "SQLite amalgamation release")
+set_tracked_cache_version(USYLIBPP_GLAZE_VERSION "v9.1.0" "glaze git tag")
 
 message(STATUS "[usylibpp] WIL version (USYLIBPP_WIL_GIT_TAG): ${USYLIBPP_WIL_GIT_TAG}")
 message(STATUS "[usylibpp] WinToast version (USYLIBPP_WINTOAST_GIT_TAG): ${USYLIBPP_WINTOAST_GIT_TAG}")
@@ -74,6 +75,7 @@ message(STATUS "[usylibpp] Voidtools Everything SDK3 version (USYLIBPP_VOIDTOOLS
 message(STATUS "[usylibpp] Voidtools Everything.exe version (USYLIBPP_EVERYTHING_EXE_VERSION): ${USYLIBPP_EVERYTHING_EXE_VERSION}")
 message(STATUS "[usylibpp] mimalloc version (USYLIBPP_MIMALLOC_VERSION): ${USYLIBPP_MIMALLOC_VERSION}")
 message(STATUS "[usylibpp] SQLite version (USYLIBPP_SQLITE_VERSION): ${USYLIBPP_SQLITE_VERSION} (${USYLIBPP_SQLITE_YEAR})")
+message(STATUS "[usylibpp] glaze version (USYLIBPP_GLAZE_VERSION): ${USYLIBPP_GLAZE_VERSION}")
 
 configure_file(
     "${PROJECT_SOURCE_DIR}/cmake/usylibppconfig.hpp.in"
@@ -660,6 +662,30 @@ if(USYLIBPP_ENABLE_MIMALLOC AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug")
 
     target_link_libraries(usylibpp_usylibpp INTERFACE mimalloc-obj)
     target_sources(usylibpp_usylibpp INTERFACE $<TARGET_OBJECTS:mimalloc-obj>)
+endif()
+
+set(USYLIBPP_ENABLE_GLAZE
+    OFF
+    CACHE BOOL
+    "Download glaze JSON/serialization library and link glaze::glaze into usylibpp::usylibpp"
+)
+
+message(STATUS "[usylibpp] glaze support (USYLIBPP_ENABLE_GLAZE): ${USYLIBPP_ENABLE_GLAZE}")
+
+if(USYLIBPP_ENABLE_GLAZE)
+    target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_GLAZE")
+
+    FetchContent_Declare(
+        glaze
+        GIT_REPOSITORY https://github.com/stephenberry/glaze.git
+        GIT_TAG "${USYLIBPP_GLAZE_VERSION}"
+        GIT_SHALLOW TRUE
+        EXCLUDE_FROM_ALL
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(glaze)
+
+    target_link_libraries(usylibpp_usylibpp INTERFACE glaze::glaze)
 endif()
 
 
