@@ -26,6 +26,55 @@ endif()
 set(USYLIBPP_DEPS_DIR "${CMAKE_CURRENT_BINARY_DIR}/_deps")
 set(USYLIBPP_3RD_PARTY_DIR "${PROJECT_SOURCE_DIR}/3rdparty")
 
+include(FetchContent)
+
+macro(set_tracked_cache_version VAR_NAME DEFAULT_VAL DOCSTRING)
+    if(NOT "${${VAR_NAME}_LAST_DEFAULT}" STREQUAL "${DEFAULT_VAL}")
+        set(${VAR_NAME} "${DEFAULT_VAL}" CACHE STRING "${DOCSTRING}" FORCE)
+        set(${VAR_NAME}_LAST_DEFAULT "${DEFAULT_VAL}" CACHE INTERNAL "Tracks default change for ${VAR_NAME}")
+    else()
+        set(${VAR_NAME} "${DEFAULT_VAL}" CACHE STRING "${DOCSTRING}")
+    endif()
+endmacro()
+
+# Downloads and extracts an archive once; ${OUT_VAR} receives the extraction directory.
+function(usylibpp_fetch_archive NAME URL OUT_VAR)
+    set(archive "${USYLIBPP_DEPS_DIR}/${NAME}.zip")
+    set(dir "${USYLIBPP_DEPS_DIR}/${NAME}")
+    if(NOT EXISTS "${archive}")
+        message(STATUS "[usylibpp] Downloading ${URL}")
+        file(MAKE_DIRECTORY "${USYLIBPP_DEPS_DIR}")
+        file(DOWNLOAD "${URL}" "${archive}" SHOW_PROGRESS STATUS st)
+        list(GET st 0 code)
+        if(NOT code EQUAL 0)
+            file(REMOVE "${archive}")
+            message(FATAL_ERROR "[usylibpp] Failed to download ${URL}")
+        endif()
+    endif()
+    if(NOT EXISTS "${dir}/.extracted")
+        file(REMOVE_RECURSE "${dir}")
+        file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${dir}")
+        file(TOUCH "${dir}/.extracted")
+    endif()
+    set(${OUT_VAR} "${dir}" PARENT_SCOPE)
+endfunction()
+
+##### Dependency Versions
+set_tracked_cache_version(USYLIBPP_WIL_GIT_TAG "v1.0.260126.7" "Git tag to use when checking out wil")
+set_tracked_cache_version(USYLIBPP_WINTOAST_GIT_TAG "v1.3.2" "Git tag to use when checking out WinToast")
+set_tracked_cache_version(USYLIBPP_VOIDTOOLS_EVERYTHING3_GIT_TAG "4b4393519f79249e781cf40d1306d20519330c58" "Git commit or tag to use when checking out voidtools everything_sdk3")
+set_tracked_cache_version(USYLIBPP_EVERYTHING_EXE_VERSION "1.5.0.1424b" "Voidtools Everything.exe release")
+set_tracked_cache_version(USYLIBPP_MIMALLOC_VERSION "v3.7.2" "Version (git tag/branch) to use for mimalloc")
+set_tracked_cache_version(USYLIBPP_SQLITE_YEAR "2026" "SQLite amalgamation release year")
+set_tracked_cache_version(USYLIBPP_SQLITE_VERSION "3540100" "SQLite amalgamation release")
+
+message(STATUS "[usylibpp] WIL version (USYLIBPP_WIL_GIT_TAG): ${USYLIBPP_WIL_GIT_TAG}")
+message(STATUS "[usylibpp] WinToast version (USYLIBPP_WINTOAST_GIT_TAG): ${USYLIBPP_WINTOAST_GIT_TAG}")
+message(STATUS "[usylibpp] Voidtools Everything SDK3 version (USYLIBPP_VOIDTOOLS_EVERYTHING3_GIT_TAG): ${USYLIBPP_VOIDTOOLS_EVERYTHING3_GIT_TAG}")
+message(STATUS "[usylibpp] Voidtools Everything.exe version (USYLIBPP_EVERYTHING_EXE_VERSION): ${USYLIBPP_EVERYTHING_EXE_VERSION}")
+message(STATUS "[usylibpp] mimalloc version (USYLIBPP_MIMALLOC_VERSION): ${USYLIBPP_MIMALLOC_VERSION}")
+message(STATUS "[usylibpp] SQLite version (USYLIBPP_SQLITE_VERSION): ${USYLIBPP_SQLITE_VERSION} (${USYLIBPP_SQLITE_YEAR})")
+
 configure_file(
     "${PROJECT_SOURCE_DIR}/cmake/usylibppconfig.hpp.in"
     "${CMAKE_CURRENT_BINARY_DIR}/usylibpp_config/usylibppconfig.hpp"
@@ -138,16 +187,6 @@ This includes windows.h along with various other headers, but enables all of the
         if(USYLIBPP_ENABLE_WIL)
             target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_WIL")
 
-            set(USYLIBPP_WIL_GIT_TAG
-                "v1.0.260126.7"
-                CACHE STRING
-                "Git tag to use when checking out wil"
-            )
-
-            message(STATUS "WIL git tag (USYLIBPP_WIL_GIT_TAG): ${USYLIBPP_WIL_GIT_TAG}")
-
-            include(FetchContent)
-
             cmake_policy(SET CMP0169 OLD)
 
             FetchContent_Declare(
@@ -185,16 +224,6 @@ This includes windows.h along with various other headers, but enables all of the
             endif()
 
             target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_WINTOAST")
-
-            set(USYLIBPP_WINTOAST_GIT_TAG
-                "v1.3.2"
-                CACHE STRING
-                "Git tag to use when checking out WinToast"
-            )
-
-            message(STATUS "WinToast git tag (USYLIBPP_WINTOAST_GIT_TAG): ${USYLIBPP_WINTOAST_GIT_TAG}")
-
-            include(FetchContent)
 
             cmake_policy(SET CMP0169 OLD)
 
@@ -383,16 +412,6 @@ This includes windows.h along with various other headers, but enables all of the
 
             target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_VOIDTOOLS_EVERYTHING3")
 
-            set(USYLIBPP_VOIDTOOLS_EVERYTHING3_GIT_TAG
-                "4b4393519f79249e781cf40d1306d20519330c58"
-                CACHE STRING
-                "Git commit or tag to use when checking out voidtools everything_sdk3"
-            )
-
-            message(STATUS "Voidtools Everything SDK3 git tag (USYLIBPP_VOIDTOOLS_EVERYTHING3_GIT_TAG): ${USYLIBPP_VOIDTOOLS_EVERYTHING3_GIT_TAG}")
-
-            include(FetchContent)
-
             cmake_policy(SET CMP0169 OLD)
 
             FetchContent_Declare(
@@ -464,6 +483,28 @@ This includes windows.h along with various other headers, but enables all of the
                 user32
             )
             target_link_libraries(usylibpp_usylibpp INTERFACE voidtools_everything3)
+        endif()
+
+        set(USYLIBPP_ENABLE_EVERYTHING_EXE
+            OFF
+            CACHE BOOL
+            "Download Voidtools Everything.exe and expose its path via USYLIBPP_EVERYTHING_EXE"
+        )
+
+        message(STATUS "[usylibpp] Voidtools Everything.exe (USYLIBPP_ENABLE_EVERYTHING_EXE): ${USYLIBPP_ENABLE_EVERYTHING_EXE}")
+
+        if(USYLIBPP_ENABLE_EVERYTHING_EXE)
+            usylibpp_fetch_archive("everything-${USYLIBPP_EVERYTHING_EXE_VERSION}"
+                "https://www.voidtools.com/Everything-${USYLIBPP_EVERYTHING_EXE_VERSION}.x64.zip"
+                _usylibpp_everything_dir
+            )
+            file(GLOB _usylibpp_everything_exes "${_usylibpp_everything_dir}/Everything*.exe")
+            if(NOT _usylibpp_everything_exes)
+                message(FATAL_ERROR "[usylibpp] Everything*.exe not found in ${_usylibpp_everything_dir}")
+            endif()
+            list(GET _usylibpp_everything_exes 0 _usylibpp_everything_exe)
+            set(USYLIBPP_EVERYTHING_EXE "${_usylibpp_everything_exe}" CACHE FILEPATH "Path to downloaded Voidtools Everything.exe" FORCE)
+            message(STATUS "[usylibpp] Voidtools Everything.exe path (USYLIBPP_EVERYTHING_EXE): ${USYLIBPP_EVERYTHING_EXE}")
         endif()
 
         set(USYLIBPP_ENABLE_HTTP
@@ -549,6 +590,76 @@ Will likely be a very small subset of the windows wrappers that I've needed"
     if (USYLIBPP_ENABLE_LINUX)
         target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_LINUX")
     endif()
+endif()
+
+set(USYLIBPP_ENABLE_SQLITE
+    OFF
+    CACHE BOOL
+    "Download and build SQLite amalgamation (usylibpp::sqlite3, linked into usylibpp::usylibpp)"
+)
+
+message(STATUS "[usylibpp] SQLite support (USYLIBPP_ENABLE_SQLITE): ${USYLIBPP_ENABLE_SQLITE}")
+
+if(USYLIBPP_ENABLE_SQLITE)
+    target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_SQLITE")
+
+    FetchContent_Declare(
+        sqlite3
+        URL "https://sqlite.org/${USYLIBPP_SQLITE_YEAR}/sqlite-amalgamation-${USYLIBPP_SQLITE_VERSION}.zip"
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(sqlite3)
+
+    add_library(usylibpp_sqlite3 STATIC "${sqlite3_SOURCE_DIR}/sqlite3.c")
+    add_library(usylibpp::sqlite3 ALIAS usylibpp_sqlite3)
+    set_target_properties(usylibpp_sqlite3 PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    target_include_directories(usylibpp_sqlite3 SYSTEM PUBLIC "${sqlite3_SOURCE_DIR}")
+    target_compile_definitions(usylibpp_sqlite3 PRIVATE
+        SQLITE_THREADSAFE=1
+        SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
+        SQLITE_DQS=0
+    )
+    if(MSVC)
+        target_compile_options(usylibpp_sqlite3 PRIVATE /W0)
+    endif()
+
+    target_link_libraries(usylibpp_usylibpp INTERFACE usylibpp_sqlite3)
+endif()
+
+set(USYLIBPP_ENABLE_MIMALLOC
+    OFF
+    CACHE BOOL
+    "Replace default allocator with mimalloc (static CRT override is skipped in MSVC Debug builds)"
+)
+
+message(STATUS "[usylibpp] mimalloc support (USYLIBPP_ENABLE_MIMALLOC): ${USYLIBPP_ENABLE_MIMALLOC}")
+
+if(USYLIBPP_ENABLE_MIMALLOC AND NOT (MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
+    target_compile_definitions(usylibpp_usylibpp INTERFACE "USYLIBPP_ENABLE_MIMALLOC")
+
+    if(WIN32)
+        if(NOT CMAKE_MSVC_RUNTIME_LIBRARY OR CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL")
+            message(WARNING "[usylibpp] mimalloc static overloading on Windows requires the static CRT runtime (/MT). Currently CMAKE_MSVC_RUNTIME_LIBRARY is '${CMAKE_MSVC_RUNTIME_LIBRARY}' (defaults to /MD). Set CMAKE_MSVC_RUNTIME_LIBRARY before fetching usylibpp to 'MultiThreaded' or 'MultiThreaded$<$<CONFIG:Debug>:Debug>' to ensure mimalloc takes precedence over the CRT.")
+        endif()
+    endif()
+
+    set(MI_OVERRIDE ON CACHE BOOL "" FORCE)
+    set(MI_BUILD_OBJECT ON CACHE BOOL "" FORCE)
+    set(MI_BUILD_STATIC OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        mimalloc
+        GIT_REPOSITORY https://github.com/microsoft/mimalloc.git
+        GIT_TAG "${USYLIBPP_MIMALLOC_VERSION}"
+        EXCLUDE_FROM_ALL
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(mimalloc)
+
+    target_link_libraries(usylibpp_usylibpp INTERFACE mimalloc-obj)
+    target_sources(usylibpp_usylibpp INTERFACE $<TARGET_OBJECTS:mimalloc-obj>)
 endif()
 
 
