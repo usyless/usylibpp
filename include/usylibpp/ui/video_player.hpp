@@ -19,7 +19,9 @@
 #include <new>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace usylibpp::ui {
 
@@ -163,6 +165,7 @@ public:
     void shutdown() noexcept {
         gpu_recovery_ = {};
         shutdown_engine();
+        drain_pending_teardown();
         reset_source_state();
         if (mf_started_) {
             MFShutdown();
@@ -179,6 +182,7 @@ public:
         }
         scrubbing_ = false;
         shutdown_engine();
+        drain_pending_teardown();
         reset_frame_state();
         if (gpu_recovery_.active) {
             current_path_.clear();
@@ -286,6 +290,30 @@ public:
     void close() noexcept {
         gpu_recovery_ = {};
         close_source_only();
+        drain_pending_teardown();
+    }
+
+    /// Non-blocking close for window hide paths: immediately detaches callbacks, silences audio,
+    /// releases UI/GPU frame resources, and hands IMFMediaEngine::Shutdown() to a background thread
+    /// while keeping Media Foundation initialized until shutdown() is called (e.g. on idle trim / exit).
+    void close_async(bool release_gpu = false) noexcept {
+        gpu_recovery_ = {};
+        if (notify_cb_) {
+            notify_cb_->detach();
+            notify_cb_.reset();
+        }
+        wil::com_ptr<IMFMediaEngine> eng = std::move(engine_);
+        if (eng) {
+            eng->SetMuted(TRUE);
+            eng->Pause();
+        }
+        reset_source_state();
+        if (release_gpu) {
+            dxgi_manager_.reset();
+            reset_token_ = 0;
+            bound_epoch_ = 0;
+        }
+        enqueue_async_engine_shutdown(std::move(eng));
     }
 
     void suspend() noexcept {
@@ -757,6 +785,61 @@ private:
         bound_epoch_ = 0;
     }
 
+    void enqueue_async_engine_shutdown(wil::com_ptr<IMFMediaEngine> eng) noexcept {
+        if (!eng) return;
+        bool spawn = false;
+        try {
+            const std::scoped_lock lk{teardown_mtx_};
+            teardown_queue_.push_back(std::move(eng));
+            if (!teardown_running_) {
+                teardown_running_ = true;
+                spawn = true;
+            }
+        } catch (...) {
+            if (eng) {
+                eng->Shutdown();
+                eng.reset();
+            }
+            return;
+        }
+        if (spawn) {
+            if (teardown_thread_.joinable()) teardown_thread_.join();
+            try {
+                teardown_thread_ = std::thread([this] { run_teardown_worker(); });
+            } catch (...) {
+                run_teardown_worker();
+            }
+        }
+    }
+
+    void run_teardown_worker() noexcept {
+        const HRESULT hr_com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool uninit = SUCCEEDED(hr_com);
+        for (;;) {
+            wil::com_ptr<IMFMediaEngine> eng;
+            {
+                const std::scoped_lock lk{teardown_mtx_};
+                if (teardown_queue_.empty()) {
+                    teardown_running_ = false;
+                    break;
+                }
+                eng = std::move(teardown_queue_.back());
+                teardown_queue_.pop_back();
+            }
+            if (eng) {
+                eng->Shutdown();
+                eng.reset();
+            }
+        }
+        if (uninit) CoUninitialize();
+    }
+
+    void drain_pending_teardown() noexcept {
+        if (teardown_thread_.joinable()) {
+            teardown_thread_.join();
+        }
+    }
+
     HWND notify_hwnd_ = nullptr;
     UINT notify_msg_ = 0;
     bool mf_started_ = false;
@@ -776,6 +859,11 @@ private:
     wil::com_ptr<IMFDXGIDeviceManager> dxgi_manager_;
     wil::com_ptr<MediaEngineNotify> notify_cb_;
     wil::com_ptr<IMFMediaEngine> engine_;
+
+    std::mutex teardown_mtx_;
+    std::vector<wil::com_ptr<IMFMediaEngine>> teardown_queue_;
+    bool teardown_running_ = false;
+    std::thread teardown_thread_;
 
     wil::com_ptr<ID3D11Texture2D> video_tex_;
     wil::com_ptr<ID2D1Bitmap1> video_bmp_;
