@@ -7,6 +7,7 @@
 
 #ifdef USYLIBPP_ENABLE_WINDOWS
 #include "windows.hpp" // IWYU pragma: export
+#include "windows/cli.hpp" // IWYU pragma: export
 #include "windows/fs.hpp" // IWYU pragma: export
 #include "windows/input.hpp" // IWYU pragma: export
 #include "windows/process.hpp" // IWYU pragma: export
