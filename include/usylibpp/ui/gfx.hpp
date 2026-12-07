@@ -115,7 +115,8 @@ struct MonitorColorInfo {
 /// owners of device-bound resources (bitmaps) know to drop them.
 class Gfx {
 public:
-    bool init() {
+    bool init(bool hardware_acceleration = true) {
+        hardware_acceleration_ = hardware_acceleration;
         const D2D1_FACTORY_OPTIONS opts{};
         if (!d2d_factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory7), &opts, reinterpret_cast<void**>(&d2d_factory_)))) return false;
         if (!dwrite_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3), reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
@@ -141,7 +142,7 @@ public:
 
     bool ensure_device(HWND hint = nullptr) {
         if (ready() && !device_lost()) return true;
-        if (!d2d_factory_ || !dwrite_ || !wic_) return init();
+        if (!d2d_factory_ || !dwrite_ || !wic_) return init(hardware_acceleration_);
         return create_device(hint);
     }
 
@@ -166,7 +167,16 @@ public:
     }
 
     [[nodiscard]] bool is_warp() const noexcept { return warp_; }
+    [[nodiscard]] bool hardware_acceleration() const noexcept { return hardware_acceleration_; }
     [[nodiscard]] LUID adapter_luid() const noexcept { return luid_; }
+
+    /// Switches between hardware GPU rendering and WARP software rendering, recreating the active device if one exists.
+    bool set_hardware_acceleration(bool enabled, HWND hint = nullptr) {
+        if (hardware_acceleration_ == enabled && (!ready() || (!device_lost() && warp_ != enabled))) return true;
+        hardware_acceleration_ = enabled;
+        if (!ready()) return true;
+        return create_device(hint);
+    }
 
     /// Refreshes `dxgi_factory_` in place when DXGI reports topology/session staleness (`IsCurrent() == FALSE`)
     /// without tearing down a healthy D3D11/D2D device.
@@ -265,16 +275,17 @@ private:
 
         wil::com_ptr<IDXGIFactory6> factory;
         if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) return false;
-        wil::com_ptr<IDXGIAdapter1> adapter = window_adapter(factory.get(), hint);
-        if (!adapter) factory->EnumAdapters1(0, &adapter);
-
         static constexpr std::array<D3D_FEATURE_LEVEL, 4> levels = {
             D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
         const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         HRESULT hr = E_FAIL;
         warp_ = false;
-        if (adapter) hr = D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels.data(), static_cast<UINT>(levels.size()), D3D11_SDK_VERSION, &d3d_, nullptr, &d3d_ctx_);
-        if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels.data(), static_cast<UINT>(levels.size()), D3D11_SDK_VERSION, &d3d_, nullptr, &d3d_ctx_);
+        if (hardware_acceleration_) {
+            wil::com_ptr<IDXGIAdapter1> adapter = window_adapter(factory.get(), hint);
+            if (!adapter) factory->EnumAdapters1(0, &adapter);
+            if (adapter) hr = D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels.data(), static_cast<UINT>(levels.size()), D3D11_SDK_VERSION, &d3d_, nullptr, &d3d_ctx_);
+            if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels.data(), static_cast<UINT>(levels.size()), D3D11_SDK_VERSION, &d3d_, nullptr, &d3d_ctx_);
+        }
         if (FAILED(hr)) {
             warp_ = true;
             hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels.data(), static_cast<UINT>(levels.size()), D3D11_SDK_VERSION, &d3d_, nullptr, &d3d_ctx_);
@@ -366,6 +377,7 @@ private:
     wil::com_ptr<IDXGIDevice> dxgi_device_;
     wil::com_ptr<ID2D1Device6> d2d_device_;
     LUID luid_{};
+    bool hardware_acceleration_ = true;
     bool warp_ = false;
     bool liquid_glass_registered_ = false;
     std::vector<GUID> registered_effects_;
