@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gfx.hpp"
+#include "image_orientation.hpp"
 
 #include <usylibpp/windows.hpp>
 
@@ -36,7 +37,8 @@ struct Raster {
 /// `max_px` on its longer side (0 = native size). `max_pixels` caps total output pixels (0 = 512M / 2 GiB).
 /// Any thread with COM initialised.
 inline std::optional<Raster> decode_image(const std::wstring& path, UINT max_px, bool premultiplied,
-                                          IWICImagingFactory* shared_wic = nullptr, uint64_t max_pixels = 0) {
+                                          IWICImagingFactory* shared_wic = nullptr, uint64_t max_pixels = 0,
+                                          std::vector<uint8_t>* scratch = nullptr) {
     constexpr uint64_t MAX_DECODE_PIXELS = 1ull << 29u; // 2 GiB at 4 bytes/pixel
     const uint64_t pixel_limit = (max_pixels > 0 && max_pixels < MAX_DECODE_PIXELS) ? max_pixels : MAX_DECODE_PIXELS;
     wil::com_ptr<IWICImagingFactory> owned_wic;
@@ -81,40 +83,41 @@ inline std::optional<Raster> decode_image(const std::wstring& path, UINT max_px,
         }
         src = scaler;
     }
-    // EXIF orientation as a rotation followed by an optional horizontal mirror
-    WICBitmapTransformOptions rot = WICBitmapTransformRotate0;
-    bool mirror = false;
-    switch (orientation) {
-        case 2: mirror = true; break;
-        case 3: rot = WICBitmapTransformRotate180; break;
-        case 4: rot = WICBitmapTransformRotate180; mirror = true; break;
-        case 5: rot = WICBitmapTransformRotate90; mirror = true; break;
-        case 6: rot = WICBitmapTransformRotate90; break;
-        case 7: rot = WICBitmapTransformRotate270; mirror = true; break;
-        case 8: rot = WICBitmapTransformRotate270; break;
-        default: break;
-    }
-    for (const auto opt : {rot, mirror ? WICBitmapTransformFlipHorizontal : WICBitmapTransformRotate0}) {
-        if (opt == WICBitmapTransformRotate0) continue;
-        wil::com_ptr<IWICBitmapFlipRotator> fr;
-        if (FAILED(wic->CreateBitmapFlipRotator(&fr)) || FAILED(fr->Initialize(src.get(), opt))) return std::nullopt;
-        src = fr;
-    }
+    // Convert and materialize pixels BEFORE applying EXIF orientation: chaining IWICBitmapFlipRotator
+    // directly onto an uncached decoder/scaler causes WIC to re-decode the source per column strip on 90/270 rotations.
     wil::com_ptr<IWICFormatConverter> conv;
     if (FAILED(wic->CreateFormatConverter(&conv))) return std::nullopt;
     const WICPixelFormatGUID fmt = premultiplied ? GUID_WICPixelFormat32bppPBGRA : GUID_WICPixelFormat32bppBGRA;
     if (FAILED(conv->Initialize(src.get(), fmt, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return std::nullopt;
-    Raster r;
-    if (FAILED(conv->GetSize(&r.w, &r.h)) || !r.w || !r.h) return std::nullopt;
-    const uint64_t total_pixels = static_cast<uint64_t>(r.w) * r.h;
-    if (total_pixels > pixel_limit || r.w > (std::numeric_limits<UINT>::max() / 4u) ||
+    UINT raw_w = 0;
+    UINT raw_h = 0;
+    if (FAILED(conv->GetSize(&raw_w, &raw_h)) || !raw_w || !raw_h) return std::nullopt;
+    const uint64_t total_pixels = static_cast<uint64_t>(raw_w) * raw_h;
+    if (total_pixels > pixel_limit || raw_w > (std::numeric_limits<UINT>::max() / 4u) ||
         total_pixels > (std::numeric_limits<UINT>::max() / 4u)) {
         return std::nullopt;
     }
-    const size_t stride = static_cast<size_t>(r.w) * 4;
-    const size_t byte_size = static_cast<size_t>(total_pixels) * 4;
-    r.pixels.resize(byte_size);
-    if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(byte_size), r.pixels.data()))) return std::nullopt;
+    const size_t stride = static_cast<size_t>(raw_w) * 4u;
+    const size_t byte_size = static_cast<size_t>(total_pixels) * 4u;
+    Raster r;
+    if (exif_orientation_swaps_dims(orientation)) {
+        std::vector<uint8_t> local_scratch;
+        std::vector<uint8_t>& decode_buf = scratch ? *scratch : local_scratch;
+        decode_buf.resize(byte_size);
+        if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(byte_size), decode_buf.data()))) return std::nullopt;
+        r.w = raw_h;
+        r.h = raw_w;
+        r.pixels.resize(byte_size);
+        apply_exif_orientation_transpose<4>(decode_buf.data(), raw_w, raw_h, r.pixels.data(), static_cast<size_t>(r.w) * 4u, orientation);
+    } else {
+        r.w = raw_w;
+        r.h = raw_h;
+        r.pixels.resize(byte_size);
+        if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(byte_size), r.pixels.data()))) return std::nullopt;
+        if (orientation >= 2u && orientation <= 4u) {
+            apply_exif_orientation_inplace<4>(r.pixels.data(), r.w, r.h, orientation);
+        }
+    }
     return r;
 }
 
@@ -323,6 +326,7 @@ private:
         const usylibpp::windows::COMWrapper<false> com{com_flags};
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         wil::com_ptr<IWICImagingFactory> wic;
+        std::vector<uint8_t> decode_scratch;
         if (full_) {
             if (FAILED(CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
                 wic.reset();
@@ -351,7 +355,11 @@ private:
             }
             if (!handled) {
                 if (full_) {
-                    (void)load_full(r, d, wic.get());
+                    (void)load_full(r, d, wic.get(), &decode_scratch);
+                    if (decode_scratch.capacity() > (32u << 20u)) {
+                        decode_scratch.clear();
+                        decode_scratch.shrink_to_fit();
+                    }
                 } else {
                     load(r, d);
                 }
@@ -372,8 +380,8 @@ private:
         }
     }
 
-    static bool load_full(const Req& r, Done& d, IWICImagingFactory* wic) {
-        auto img = decode_image(r.path, r.px, true, wic);
+    static bool load_full(const Req& r, Done& d, IWICImagingFactory* wic, std::vector<uint8_t>* scratch = nullptr) {
+        auto img = decode_image(r.path, r.px, true, wic, 0, scratch);
         if (!img) return false;
         d.w = img->w;
         d.h = img->h;
