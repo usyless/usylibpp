@@ -745,7 +745,7 @@ namespace usylibpp::strings {
         }
     }
 
-    template <bool Overwrite, SupportedChar Char, StringPart... Ts>
+    template <bool Overwrite, bool GrowGeometrically = !Overwrite, SupportedChar Char, StringPart... Ts>
     constexpr void write_to_string(std::basic_string<Char>& dst, const Ts&... parts) {
         if constexpr (sizeof...(Ts) == 0) {
             if constexpr (Overwrite) dst.clear();
@@ -845,13 +845,24 @@ namespace usylibpp::strings {
                 }(std::index_sequence_for<Ts...>{});
             };
 
+            const size_t needed = base + add;
+            if constexpr (GrowGeometrically) {
+                if (base > 0 && needed > dst.capacity()) {
+                    const size_t cap = dst.capacity();
+                    const size_t half = cap / 2;
+                    const size_t max_sz = dst.max_size();
+                    const size_t grown = (cap <= max_sz - half) ? (cap + half) : max_sz;
+                    dst.reserve(std::max(needed, grown));
+                }
+            }
+
             #if USYLIBPP_CPLUSPLUS >= 202302L
-            dst.resize_and_overwrite(base + add, [&](Char* p, size_t) noexcept {
+            dst.resize_and_overwrite(needed, [&](Char* p, size_t) noexcept {
                 fill_dst(p);
-                return base + add;
+                return needed;
             });
             #else
-            dst.resize(base + add);
+            dst.resize(needed);
             fill_dst(dst.data());
             #endif
         }
@@ -1049,22 +1060,37 @@ namespace usylibpp::strings {
     }
 
     /// Appends `parts...` (any mix of narrow, wide, UTF-8/16/32, FixedBasicString, C string, char, or fs::path)
-    /// onto `dst` in one resize, converting encodings directly without intermediate allocations.
+    /// onto `dst`, converting encodings directly without intermediate allocations.
+    /// Grows `dst` geometrically when appending to a non-empty string so repeated calls stay amortized O(N)
+    /// across all standard library implementations; an initially empty `dst` is sized tightly.
     template <detail::SupportedChar Char, detail::StringPart... Ts>
     constexpr void append_to(std::basic_string<Char>& dst, const Ts&... parts) {
-        detail::write_to_string<false>(dst, parts...);
+        detail::write_to_string<false, true>(dst, parts...);
+    }
+
+    /// Appends `parts...` onto `dst` in one resize without extra geometric headroom.
+    /// Use when appending once with a known final size; for repeated/loop appends prefer `append_to`.
+    template <detail::SupportedChar Char, detail::StringPart... Ts>
+    constexpr void append_to_exact(std::basic_string<Char>& dst, const Ts&... parts) {
+        detail::write_to_string<false, false>(dst, parts...);
     }
 
     /// Overwrites `dst` with `parts...` in one resize (reusing `dst`'s capacity when possible),
     /// converting encodings directly without intermediate allocations.
     template <detail::SupportedChar Char, detail::StringPart... Ts>
     constexpr void overwrite_to(std::basic_string<Char>& dst, const Ts&... parts) {
-        detail::write_to_string<true>(dst, parts...);
+        detail::write_to_string<true, false>(dst, parts...);
     }
 
     /// Appends `parts...` directly into a fixed-capacity stack string with codepoint-safe truncation.
     template <detail::SupportedChar Char, size_t N, detail::StringPart... Ts>
     constexpr void append_to(FixedBasicString<Char, N>& dst, const Ts&... parts) noexcept {
+        if constexpr (sizeof...(Ts) > 0) dst.append(parts...);
+    }
+
+    /// Appends `parts...` directly into a fixed-capacity stack string with codepoint-safe truncation.
+    template <detail::SupportedChar Char, size_t N, detail::StringPart... Ts>
+    constexpr void append_to_exact(FixedBasicString<Char, N>& dst, const Ts&... parts) noexcept {
         if constexpr (sizeof...(Ts) > 0) dst.append(parts...);
     }
 
@@ -1082,7 +1108,7 @@ namespace usylibpp::strings {
     template <detail::SupportedChar Char, detail::StringPart... Ts>
     [[nodiscard]] constexpr std::basic_string<Char> concat_to(const Ts&... parts) {
         std::basic_string<Char> out;
-        detail::write_to_string<false>(out, parts...);
+        detail::write_to_string<false, false>(out, parts...);
         return out;
     }
 
