@@ -2,6 +2,7 @@
 
 #include "../aliases.hpp" // IWYU pragma: export
 #include "../macros.hpp"
+#include "../strings.hpp"
 #include <string>
 #include <optional>
 #include <windows.h>
@@ -23,28 +24,18 @@ namespace usylibpp::windows {
             else return STR{};
         }
 
-        const auto buffer_size = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
-
-        if (buffer_size == 0) {
-            if constexpr (options.as_optional) return std::optional<STR>{std::nullopt};
-            else return STR{};
-        }
-
-        STR wstr(buffer_size, L'\0');
-        const auto written = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wstr.data(), buffer_size);
-        if (written == 0) {
-            if constexpr (options.as_optional) return std::optional<STR>{std::nullopt};
-            else return STR{};
-        }
-        wstr.resize(written - 1); // written returns null terminator
-
+        STR wstr = strings::concat_wide(utf8);
         if constexpr (options.as_optional) return std::optional<STR>{std::move(wstr)};
         else return wstr;
     }
 
     template <opts options = {}>
     [[nodiscard]] inline auto to_wstr(const std::string& utf8) -> types::opts_return<options, std::wstring> {
-        return to_wstr<options>(utf8.c_str());
+        using STR = std::wstring;
+
+        STR wstr = strings::concat_wide(utf8);
+        if constexpr (options.as_optional) return std::optional<STR>{std::move(wstr)};
+        else return wstr;
     }
 
     USYLIBPP__MAKE_OR(to_wstr, std::wstring{})
@@ -93,24 +84,15 @@ namespace usylibpp::windows {
     template <opts options = {}, types::wchar_t_compatible T>
     [[nodiscard]] inline auto to_utf8(T&& _wstr) -> types::opts_return<options, std::string> {
         using STR = std::string;
-        
-        const auto wstr = wchar_t_from_compatible(std::forward<T>(_wstr));
 
-        const auto buffer_size = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
-
-        if (buffer_size == 0) {
-            if constexpr (options.as_optional) return std::optional<STR>{std::nullopt};
-            else return STR{};
+        if constexpr (types::wchar_ptr<T>) {
+            if (_wstr == nullptr) {
+                if constexpr (options.as_optional) return std::optional<STR>{std::nullopt};
+                else return STR{};
+            }
         }
 
-        STR utf8_str(buffer_size, '\0');
-        const auto written = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, utf8_str.data(), buffer_size, nullptr, nullptr);
-        if (written == 0) {
-            if constexpr (options.as_optional) return std::optional<STR>{std::nullopt};
-            else return STR{};
-        }
-        utf8_str.resize(written - 1); // written returns null terminator
-
+        STR utf8_str = strings::concat_utf8(_wstr);
         if constexpr (options.as_optional) return std::optional<STR>{std::move(utf8_str)};
         else return utf8_str;
     }

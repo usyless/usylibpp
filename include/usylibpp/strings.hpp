@@ -23,42 +23,6 @@
 #include "glaze.hpp" // IWYU pragma: keep
 
 namespace usylibpp::strings {
-    template<types::is_basic_string_view... Ts>
-    requires (
-        sizeof...(Ts) > 1) && 
-        (std::same_as<
-            types::string_view_char_t<Ts>, 
-            types::string_view_char_t<std::tuple_element_t<0, std::tuple<Ts...>>>
-        > && ...)
-    [[nodiscard]] inline constexpr auto concat_strings(Ts&&... parts) {
-        using First = std::tuple_element_t<0, std::tuple<Ts...>>;
-        using Char = types::string_view_char_t<First>;
-
-        std::basic_string<Char> result;
-        result.resize((std::basic_string_view<Char>(parts).size() + ... + 0));
-
-        Char* dest = result.data();
-        std::basic_string_view<Char> sv;
-        #if USYLIBPP_CPLUSPLUS >= 202302L
-        if consteval
-        #else
-        if (std::is_constant_evaluated())
-        #endif
-        {
-            ((sv = std::basic_string_view<Char>(parts), [&sv, &dest]{
-                for (::size_t i = 0; i < sv.size(); ++i) {
-                    dest[i] = sv[i];
-                }
-            }(), dest += sv.size()), ...);
-        } else {
-            ((sv = std::basic_string_view<Char>(parts),
-              (sv.empty() ? (void)0 : (void)::memcpy(dest, sv.data(), sv.size() * sizeof(Char))),
-              dest += sv.size()), ...);
-        }
-
-        return result;
-    }
-
     template <types::is_basic_string_view SV>
     [[nodiscard]] inline constexpr bool is_valid_ascii(SV&& _str) noexcept {
         using Char = types::string_view_char_t<SV>;
@@ -66,25 +30,6 @@ namespace usylibpp::strings {
 
         std::basic_string_view<Char> str{_str};
         return std::all_of(str.begin(), str.end(), [](Char c) noexcept { return static_cast<cast>(c) < 128; });
-    }
-
-    /**
-     * Super basic ascii string conversion from string <=> wstring
-     * Does not perform any utf8/utf16 conversion
-     * Returns nullopt if not a valid conversion
-     */
-    template <types::is_basic_string_view SV>
-    [[nodiscard]] inline constexpr std::optional<std::basic_string<std::conditional_t<std::is_same_v<types::string_view_char_t<SV>, char>, wchar_t, char>>> ascii_convert_string(SV&& _str) {
-        using Char = types::string_view_char_t<SV>;
-        using other_char = std::conditional_t<std::is_same_v<Char, char>, wchar_t, char>;
-
-        std::basic_string_view<Char> str{_str};
-        if (!is_valid_ascii(str)) return std::nullopt;
-
-        std::basic_string<other_char> out;
-        out.reserve(str.size());
-        for (const auto c : str) out.push_back(static_cast<other_char>(c));
-        return out;
     }
 
     template <types::is_basic_string S>
@@ -878,19 +823,11 @@ namespace usylibpp::strings {
         size_t len = 0;
 
         constexpr FixedBasicString() noexcept {
-            #if USYLIBPP_CPLUSPLUS >= 202302L
-            if consteval { buf.fill(Char{}); }
-            #else
-            if (std::is_constant_evaluated()) { buf.fill(Char{}); }
-            #endif
+            init_consteval();
             buf[0] = Char{};
         }
         constexpr FixedBasicString(const FixedBasicString& other) noexcept {
-            #if USYLIBPP_CPLUSPLUS >= 202302L
-            if consteval { buf.fill(Char{}); }
-            #else
-            if (std::is_constant_evaluated()) { buf.fill(Char{}); }
-            #endif
+            init_consteval();
             assign(other.view());
         }
         constexpr FixedBasicString& operator=(const FixedBasicString& other) noexcept {
@@ -898,11 +835,7 @@ namespace usylibpp::strings {
             return *this;
         }
         constexpr FixedBasicString(FixedBasicString&& other) noexcept {
-            #if USYLIBPP_CPLUSPLUS >= 202302L
-            if consteval { buf.fill(Char{}); }
-            #else
-            if (std::is_constant_evaluated()) { buf.fill(Char{}); }
-            #endif
+            init_consteval();
             assign(other.view());
         }
         constexpr FixedBasicString& operator=(FixedBasicString&& other) noexcept {
@@ -911,22 +844,14 @@ namespace usylibpp::strings {
         }
         constexpr ~FixedBasicString() noexcept = default;
         constexpr FixedBasicString(std::basic_string_view<Char> sv) noexcept {
-            #if USYLIBPP_CPLUSPLUS >= 202302L
-            if consteval { buf.fill(Char{}); }
-            #else
-            if (std::is_constant_evaluated()) { buf.fill(Char{}); }
-            #endif
+            init_consteval();
             assign(sv);
         }
         constexpr FixedBasicString(const Char* s) noexcept
             : FixedBasicString(s ? std::basic_string_view<Char>{s} : std::basic_string_view<Char>{}) {}
         template <size_t M>
         constexpr FixedBasicString(const FixedBasicString<Char, M>& other) noexcept {
-            #if USYLIBPP_CPLUSPLUS >= 202302L
-            if consteval { buf.fill(Char{}); }
-            #else
-            if (std::is_constant_evaluated()) { buf.fill(Char{}); }
-            #endif
+            init_consteval();
             assign(other.view());
         }
 
@@ -1027,6 +952,14 @@ namespace usylibpp::strings {
         }
 
     private:
+        constexpr void init_consteval() noexcept {
+            #if USYLIBPP_CPLUSPLUS >= 202302L
+            if consteval { buf.fill(Char{}); }
+            #else
+            if (std::is_constant_evaluated()) { buf.fill(Char{}); }
+            #endif
+        }
+
         template <typename ViewsTuple>
         constexpr void append_views(const ViewsTuple& views) noexcept {
             [&]<size_t... Is>(std::index_sequence<Is...>) noexcept {
@@ -1112,6 +1045,20 @@ namespace usylibpp::strings {
         return out;
     }
 
+    /// Concatenates two or more same-character-type string-view-like parts, deducing the return string type.
+    template <types::is_basic_string_view... Ts>
+    requires (
+        sizeof...(Ts) > 1) &&
+        (std::same_as<
+            types::string_view_char_t<Ts>,
+            types::string_view_char_t<std::tuple_element_t<0, std::tuple<Ts...>>>
+        > && ...)
+    [[nodiscard]] inline constexpr auto concat_strings(Ts&&... parts) {
+        using First = std::tuple_element_t<0, std::tuple<Ts...>>;
+        using Char = types::string_view_char_t<First>;
+        return concat_to<Char>(std::basic_string_view<Char>(parts)...);
+    }
+
     /// Constructs a UTF-8 `std::string` from any mix of string types in a single allocation.
     template <detail::StringPart... Ts>
     [[nodiscard]] constexpr std::string concat_utf8(const Ts&... parts) {
@@ -1132,53 +1079,75 @@ namespace usylibpp::strings {
         return concat_wide(s);
     }
 
-    template <detail::SupportedChar Char, size_t N = 32, typename T>
-        requires(std::integral<T> && !std::same_as<std::remove_cv_t<T>, bool>)
-    [[nodiscard]] inline FixedBasicString<Char, N> to_fixed_string(T val) noexcept {
+    /**
+     * Super basic ascii string conversion from string <=> wstring
+     * Does not perform any utf8/utf16 conversion
+     * Returns nullopt if not a valid conversion
+     */
+    template <types::is_basic_string_view SV>
+    [[nodiscard]] inline constexpr std::optional<std::basic_string<std::conditional_t<std::is_same_v<types::string_view_char_t<SV>, char>, wchar_t, char>>> ascii_convert_string(SV&& _str) {
+        using Char = types::string_view_char_t<SV>;
+        using other_char = std::conditional_t<std::is_same_v<Char, char>, wchar_t, char>;
+
+        const std::basic_string_view<Char> str{_str};
+        if (!is_valid_ascii(str)) return std::nullopt;
+        return concat_to<other_char>(str);
+    }
+
+    namespace detail {
+
+    template <SupportedChar Char, size_t N, typename WriteFn>
+    [[nodiscard]] inline FixedBasicString<Char, N> fixed_from_chars(WriteFn&& write) noexcept {
         if constexpr (std::same_as<Char, char>) {
             FixedBasicString<char, N> out;
-            const auto [ptr, ec] = std::to_chars(out.buf.data(), out.buf.data() + out.buf.size() - 1, val);
-            out.len = (ec == std::errc{}) ? static_cast<size_t>(ptr - out.buf.data()) : 0u;
+            out.len = write(out.buf.data(), out.buf.size() - 1);
             out.buf[out.len] = '\0';
             return out;
         } else {
             std::array<char, N> tmp; // NOLINT(cppcoreguidelines-pro-type-member-init)
-            const auto [ptr, ec] = std::to_chars(tmp.data(), tmp.data() + tmp.size() - 1, val);
+            const size_t n = write(tmp.data(), tmp.size() - 1);
             FixedBasicString<Char, N> out;
-            if (ec == std::errc{}) {
-                const auto n = static_cast<size_t>(ptr - tmp.data());
-                for (size_t i = 0; i < n; ++i) out.buf[i] = static_cast<Char>(static_cast<unsigned char>(tmp[i]));
-                out.len = n;
-                out.buf[n] = Char{};
-            }
+            for (size_t i = 0; i < n; ++i) out.buf[i] = static_cast<Char>(static_cast<unsigned char>(tmp[i]));
+            out.len = n;
+            out.buf[n] = Char{};
             return out;
         }
+    }
+
+    } // namespace detail
+
+    template <detail::SupportedChar Char, size_t N = 32, typename T>
+        requires(std::integral<T> && !std::same_as<std::remove_cv_t<T>, bool>)
+    [[nodiscard]] inline FixedBasicString<Char, N> to_fixed_string(T val) noexcept {
+        return detail::fixed_from_chars<Char, N>([val](char* buf, size_t cap) noexcept -> size_t {
+            const auto [ptr, ec] = std::to_chars(buf, buf + cap, val);
+            return (ec == std::errc{}) ? static_cast<size_t>(ptr - buf) : 0u;
+        });
+    }
+
+    template <detail::SupportedChar Char, size_t N = 48, std::floating_point T>
+    [[nodiscard]] inline FixedBasicString<Char, N> to_fixed_string(T val) noexcept {
+        return detail::fixed_from_chars<Char, N>([val](char* buf, size_t cap) noexcept -> size_t {
+            const auto [ptr, ec] = std::to_chars(buf, buf + cap, val);
+            return (ec == std::errc{}) ? static_cast<size_t>(ptr - buf) : 0u;
+        });
     }
 
     template <detail::SupportedChar Char, size_t N = 48, std::floating_point T>
     [[nodiscard]] inline FixedBasicString<Char, N> to_fixed_string(T val, int precision) noexcept {
-        if constexpr (std::same_as<Char, char>) {
-            FixedBasicString<char, N> out;
-            const auto [ptr, ec] = std::to_chars(out.buf.data(), out.buf.data() + out.buf.size() - 1, val, std::chars_format::fixed, precision);
-            out.len = (ec == std::errc{}) ? static_cast<size_t>(ptr - out.buf.data()) : 0u;
-            out.buf[out.len] = '\0';
-            return out;
-        } else {
-            std::array<char, N> tmp; // NOLINT(cppcoreguidelines-pro-type-member-init)
-            const auto [ptr, ec] = std::to_chars(tmp.data(), tmp.data() + tmp.size() - 1, val, std::chars_format::fixed, precision);
-            FixedBasicString<Char, N> out;
-            if (ec == std::errc{}) {
-                const auto n = static_cast<size_t>(ptr - tmp.data());
-                for (size_t i = 0; i < n; ++i) out.buf[i] = static_cast<Char>(static_cast<unsigned char>(tmp[i]));
-                out.len = n;
-                out.buf[n] = Char{};
-            }
-            return out;
-        }
+        return detail::fixed_from_chars<Char, N>([val, precision](char* buf, size_t cap) noexcept -> size_t {
+            const auto [ptr, ec] = std::to_chars(buf, buf + cap, val, std::chars_format::fixed, precision);
+            return (ec == std::errc{}) ? static_cast<size_t>(ptr - buf) : 0u;
+        });
     }
 
     template <size_t N = 32, typename T>
         requires(std::integral<T> && !std::same_as<std::remove_cv_t<T>, bool>)
+    [[nodiscard]] inline FixedString<N> to_fixed_str(T val) noexcept {
+        return to_fixed_string<char, N>(val);
+    }
+
+    template <size_t N = 48, std::floating_point T>
     [[nodiscard]] inline FixedString<N> to_fixed_str(T val) noexcept {
         return to_fixed_string<char, N>(val);
     }
@@ -1190,6 +1159,11 @@ namespace usylibpp::strings {
 
     template <size_t N = 32, typename T>
         requires(std::integral<T> && !std::same_as<std::remove_cv_t<T>, bool>)
+    [[nodiscard]] inline FixedWString<N> to_fixed_wstr(T val) noexcept {
+        return to_fixed_string<wchar_t, N>(val);
+    }
+
+    template <size_t N = 48, std::floating_point T>
     [[nodiscard]] inline FixedWString<N> to_fixed_wstr(T val) noexcept {
         return to_fixed_string<wchar_t, N>(val);
     }
@@ -1232,17 +1206,14 @@ namespace usylibpp::strings {
         return find_ascii_icase(haystack, needle) != std::basic_string_view<Char>::npos;
     }
 
-    [[nodiscard]] inline std::optional<long> parse_long(std::wstring_view sv) noexcept {
+    [[nodiscard]] inline constexpr std::optional<long> parse_long(std::wstring_view sv) noexcept {
         if (sv.empty() || sv.size() >= 32) return std::nullopt;
         FixedString<32> ascii;
         for (const wchar_t c : sv) {
-            if (c > 0x7F) return std::nullopt;
+            if (static_cast<unsigned long>(c) > 0x7Fu) return std::nullopt;
             ascii.push_back(static_cast<char>(c));
         }
-        long val = 0;
-        const auto [ptr, ec] = std::from_chars(ascii.data(), ascii.data() + ascii.size(), val);
-        if (ec != std::errc{} || ptr != ascii.data() + ascii.size()) return std::nullopt;
-        return val;
+        return to_number<long>(ascii.view());
     }
 
 }
