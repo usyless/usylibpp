@@ -6,6 +6,7 @@
 #include "flow.hpp" // IWYU pragma: export
 #include "image_orientation.hpp" // IWYU pragma: export
 #include "preview_math.hpp" // IWYU pragma: export
+#include "system_events.hpp" // IWYU pragma: export
 #include "text_buffer.hpp" // IWYU pragma: export
 #include "tooltip.hpp" // IWYU pragma: export
 #include "window_bounds.hpp" // IWYU pragma: export
