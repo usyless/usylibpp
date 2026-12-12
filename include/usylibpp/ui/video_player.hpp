@@ -423,16 +423,18 @@ public:
 
         // While actively scrubbing with a seek in flight, avoid hammering IMFMediaEngine's
         // internal lock via OnVideoStreamTick on every mouse-move repaint until SEEKED arrives
-        // (or the lost-SEEKED recovery threshold elapses).
+        // (or a short grace window elapses in case an approximate seek was a same-keyframe no-op).
         if (scrubbing_ && seek_state_.in_flight() && !seek_frame_ready_ && !needs_retransfer_ &&
-            (now_ms() - seek_state_.started_ms()) < 1000) {
+            (now_ms() - seek_state_.started_ms()) < 100) {
             return MediaTickStatus::NoChange;
         }
 
-        // Recover if Media Foundation finished seeking without delivering SEEKED.
+        // Recover if Media Foundation finished seeking without delivering SEEKED
+        // (e.g. an approximate scrub seek that snapped to the already-displayed keyframe).
         if ((phase_ == LoadPhase::Loading || phase_ == LoadPhase::Ready) &&
-            seek_state_.in_flight() && engine_->IsSeeking() == FALSE &&
-            (now_ms() - seek_state_.started_ms()) >= 1000) {
+            seek_state_.in_flight() &&
+            (now_ms() - seek_state_.started_ms()) >= 100 &&
+            engine_->IsSeeking() == FALSE) {
             advance_seek();
         }
 
@@ -558,7 +560,7 @@ public:
         if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed) return;
         if (need_exact) {
             const double dur = duration();
-            if (const auto immediate = seek_state_.request(scrub_exact_target_s_, dur, now_ms())) {
+            if (const auto immediate = seek_state_.force_request(scrub_exact_target_s_, dur, now_ms())) {
                 if (FAILED(set_engine_time(*immediate, false))) {
                     seek_state_.cancel_current();
                 }

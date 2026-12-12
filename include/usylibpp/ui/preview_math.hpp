@@ -239,7 +239,7 @@ private:
 /// and displayed scrubber position tracks interactive drags without getting permanently stuck on missed events.
 class SeekState {
 public:
-    static constexpr int64_t TIMEOUT_MS = 500;
+    static constexpr int64_t TIMEOUT_MS = 180;
 
     void reset() noexcept {
         in_flight_ = false;
@@ -261,6 +261,19 @@ public:
             pending_ = clamped;
             return std::nullopt;
         }
+        in_flight_ = true;
+        started_ms_ = now_ms;
+        pending_.reset();
+        return clamped;
+    }
+
+    /// Immediately starts a seek to `target_s`, superseding any in-flight or queued seek.
+    /// Used on scrub release so the final frame-accurate seek never waits behind a stale scrub seek.
+    [[nodiscard]] std::optional<double> force_request(double target_s, double duration_s, int64_t now_ms) noexcept {
+        if (duration_s <= 0.0 || !std::isfinite(target_s)) return std::nullopt;
+        const double clamped = std::clamp(target_s, 0.0, duration_s);
+        target_s_ = clamped;
+        show_target_ = true;
         in_flight_ = true;
         started_ms_ = now_ms;
         pending_.reset();
