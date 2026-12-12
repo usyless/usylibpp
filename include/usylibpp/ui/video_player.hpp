@@ -242,7 +242,7 @@ public:
         engine_->SetMuted(muted_ ? TRUE : FALSE);
 
         HRESULT hr_src = E_FAIL;
-        if (const auto engine_ex = engine_.try_query<IMFMediaEngineEx>()) {
+        if (engine_ex_) {
             wil::com_ptr<IStream> file_stream;
             if (SUCCEEDED(SHCreateStreamOnFileEx(
                     path.c_str(),
@@ -257,7 +257,7 @@ public:
                     const std::wstring hint_url = make_mf_extension_hint_url(path);
                     const auto hint_bstr = wil::make_bstr_nothrow(hint_url.c_str());
                     if (hint_bstr) {
-                        hr_src = engine_ex->SetSourceFromByteStream(byte_stream.get(), hint_bstr.get());
+                        hr_src = engine_ex_->SetSourceFromByteStream(byte_stream.get(), hint_bstr.get());
                     }
                 }
             }
@@ -302,6 +302,7 @@ public:
             notify_cb_->detach();
             notify_cb_.reset();
         }
+        engine_ex_.reset();
         wil::com_ptr<IMFMediaEngine> eng = std::move(engine_);
         if (eng) {
             eng->SetMuted(TRUE);
@@ -348,6 +349,7 @@ public:
                 case MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH:
                 case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY: {
                     phase_ = LoadPhase::Ready;
+                    refresh_cached_duration();
                     if (!engine_->HasVideo() && engine_->HasAudio()) {
                         audio_only_ = true;
                     }
@@ -368,6 +370,7 @@ public:
                     break;
                 }
                 case MF_MEDIA_ENGINE_EVENT_FORMATCHANGE:
+                    refresh_cached_duration();
                     needs_retransfer_ = true;
                     changed = true;
                     break;
@@ -416,6 +419,14 @@ public:
         }
         if (bound_epoch_ == 0 || gfx_epoch != bound_epoch_) {
             return MediaTickStatus::DeviceLost;
+        }
+
+        // While actively scrubbing with a seek in flight, avoid hammering IMFMediaEngine's
+        // internal lock via OnVideoStreamTick on every mouse-move repaint until SEEKED arrives
+        // (or the lost-SEEKED recovery threshold elapses).
+        if (scrubbing_ && seek_state_.in_flight() && !seek_frame_ready_ && !needs_retransfer_ &&
+            (now_ms() - seek_state_.started_ms()) < 1000) {
+            return MediaTickStatus::NoChange;
         }
 
         // Recover if Media Foundation finished seeking without delivering SEEKED.
@@ -534,14 +545,25 @@ public:
     void begin_scrub() noexcept {
         if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed) return;
         scrubbing_ = true;
+        scrub_exact_pending_ = false;
         engine_->Pause();
     }
 
-    /// Ends an interactive scrub and resumes playback if `want_play_` is still true.
+    /// Ends an interactive scrub, issues a final frame-accurate seek if approximate scrub seeks occurred,
+    /// and resumes playback if `want_play_` is still true.
     void end_scrub() noexcept {
         if (!scrubbing_) return;
         scrubbing_ = false;
+        const bool need_exact = std::exchange(scrub_exact_pending_, false);
         if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed) return;
+        if (need_exact) {
+            const double dur = duration();
+            if (const auto immediate = seek_state_.request(scrub_exact_target_s_, dur, now_ms())) {
+                if (FAILED(set_engine_time(*immediate, false))) {
+                    seek_state_.cancel_current();
+                }
+            }
+        }
         if (autoplay_handled_ && want_play_) {
             engine_->Play();
         }
@@ -564,8 +586,12 @@ public:
     void seek(double target_s) noexcept {
         if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed) return;
         const double dur = duration();
+        if (scrubbing_ && dur > 0.0 && std::isfinite(target_s)) {
+            scrub_exact_target_s_ = std::clamp(target_s, 0.0, dur);
+            scrub_exact_pending_ = true;
+        }
         if (const auto immediate = seek_state_.request(target_s, dur, now_ms())) {
-            if (FAILED(engine_->SetCurrentTime(*immediate))) {
+            if (FAILED(set_engine_time(*immediate, scrubbing_))) {
                 seek_state_.cancel_current();
             }
         }
@@ -584,7 +610,7 @@ public:
         return !current_path_.empty() && phase_ != LoadPhase::Failed && !has_frame_ && !audio_only_;
     }
     [[nodiscard]] bool is_playing() const noexcept {
-        if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed) return false;
+        if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed || scrubbing_) return false;
         return !engine_->IsPaused() && !engine_->IsEnded();
     }
     [[nodiscard]] bool want_play() const noexcept { return want_play_; }
@@ -603,8 +629,13 @@ public:
 
     [[nodiscard]] double duration() const noexcept {
         if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed) return 0.0;
+        if (cached_duration_s_ > 0.0) return cached_duration_s_;
         const double d = engine_->GetDuration();
-        return (std::isfinite(d) && d > 0.0) ? d : 0.0;
+        if (std::isfinite(d) && d > 0.0) {
+            cached_duration_s_ = d;
+            return d;
+        }
+        return 0.0;
     }
 
     [[nodiscard]] double current_time() const noexcept {
@@ -721,6 +752,7 @@ private:
             engine_.reset();
             return false;
         }
+        engine_ex_ = engine_.try_query<IMFMediaEngineEx>();
         return true;
     }
 
@@ -729,6 +761,7 @@ private:
             notify_cb_->detach();
             notify_cb_.reset();
         }
+        engine_ex_.reset();
         if (engine_) {
             engine_->Pause();
             engine_->Shutdown();
@@ -759,20 +792,37 @@ private:
         phase_ = LoadPhase::Idle;
         want_play_ = false;
         scrubbing_ = false;
+        scrub_exact_pending_ = false;
+        scrub_exact_target_s_ = 0.0;
+        cached_duration_s_ = 0.0;
         autoplay_handled_ = false;
         audio_only_ = false;
         deferred_resume_seek_.reset();
         reset_frame_state();
     }
 
+    void refresh_cached_duration() noexcept {
+        if (!engine_) return;
+        const double d = engine_->GetDuration();
+        if (std::isfinite(d) && d > 0.0) {
+            cached_duration_s_ = d;
+        }
+    }
+
+    HRESULT set_engine_time(double target_s, bool approximate) noexcept {
+        if (approximate && engine_ex_) {
+            const HRESULT hr = engine_ex_->SetCurrentTimeEx(target_s, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
+            if (SUCCEEDED(hr)) return hr;
+        }
+        return engine_->SetCurrentTime(target_s);
+    }
+
     void advance_seek() noexcept {
+        seek_frame_ready_ = true;
         if (const auto next = seek_state_.on_seeked(now_ms())) {
-            if (FAILED(engine_->SetCurrentTime(*next))) {
+            if (FAILED(set_engine_time(*next, scrubbing_))) {
                 seek_state_.cancel_current();
-                seek_frame_ready_ = true;
             }
-        } else {
-            seek_frame_ready_ = true;
         }
     }
 
@@ -847,6 +897,9 @@ private:
     double volume_ = 1.0;
     bool want_play_ = false;
     bool scrubbing_ = false;
+    bool scrub_exact_pending_ = false;
+    double scrub_exact_target_s_ = 0.0;
+    mutable double cached_duration_s_ = 0.0;
     bool autoplay_handled_ = false;
     bool audio_only_ = false;
     LoadPhase phase_ = LoadPhase::Idle;
@@ -859,6 +912,7 @@ private:
     wil::com_ptr<IMFDXGIDeviceManager> dxgi_manager_;
     wil::com_ptr<MediaEngineNotify> notify_cb_;
     wil::com_ptr<IMFMediaEngine> engine_;
+    wil::com_ptr<IMFMediaEngineEx> engine_ex_;
 
     std::mutex teardown_mtx_;
     std::vector<wil::com_ptr<IMFMediaEngine>> teardown_queue_;

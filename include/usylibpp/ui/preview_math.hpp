@@ -239,7 +239,7 @@ private:
 /// and displayed scrubber position tracks interactive drags without getting permanently stuck on missed events.
 class SeekState {
 public:
-    static constexpr int64_t TIMEOUT_MS = 180;
+    static constexpr int64_t TIMEOUT_MS = 500;
 
     void reset() noexcept {
         in_flight_ = false;
