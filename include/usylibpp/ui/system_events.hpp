@@ -128,8 +128,12 @@ struct SystemUiPrefs {
     return wp == 0u || wp == SPI_SETCLIENTAREAANIMATION;
 }
 
-[[nodiscard]] inline bool is_caret_blink_change(WPARAM wp) noexcept {
-    return wp == 0u || wp == SPI_SETCARETBLINKTIME;
+[[nodiscard]] inline bool is_caret_blink_change(WPARAM wp, LPARAM lp = 0) noexcept {
+    if (wp == SPI_SETCARETWIDTH) return true;
+    if (wp != 0u) return false;
+    if (lp == 0) return true;
+    const auto* name = reinterpret_cast<const wchar_t*>(lp);
+    return _wcsicmp(name, L"Control Panel\\Desktop") == 0 || _wcsicmp(name, L"Windows") == 0;
 }
 
 [[nodiscard]] inline bool is_high_contrast_change(WPARAM wp) noexcept {
