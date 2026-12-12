@@ -18,4 +18,5 @@
 #include "gfx.hpp" // IWYU pragma: export
 #include "thumbs.hpp" // IWYU pragma: export
 #include "video_player.hpp" // IWYU pragma: export
+#include "vsync_loop.hpp" // IWYU pragma: export
 #endif
