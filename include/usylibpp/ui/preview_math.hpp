@@ -240,6 +240,7 @@ private:
 class SeekState {
 public:
     static constexpr int64_t TIMEOUT_MS = 180;
+    static constexpr int64_t SCRUB_MIN_INTERVAL_MS = 80;
 
     void reset() noexcept {
         in_flight_ = false;
@@ -249,15 +250,25 @@ public:
         target_s_ = 0.0;
     }
 
-    /// Requests seeking to `target_s`. Returns the immediate seek target if caller should issue `SetCurrentTime` now,
-    /// or `std::nullopt` if queued behind an active seek.
-    [[nodiscard]] std::optional<double> request(double target_s, double duration_s, int64_t now_ms) noexcept {
+    /// Clears the pacing timestamp when idle so the initial click of a new scrub dispatches immediately.
+    void clear_throttle() noexcept {
+        if (!in_flight_) started_ms_ = 0;
+    }
+
+    /// Requests seeking to `target_s`. Returns the immediate seek target if caller should issue a seek now,
+    /// or `std::nullopt` if queued behind an active seek or minimum scrub dispatch interval.
+    [[nodiscard]] std::optional<double> request(
+        double target_s, double duration_s, int64_t now_ms, int64_t min_interval_ms = 0) noexcept {
         if (duration_s <= 0.0 || !std::isfinite(target_s)) return std::nullopt;
         const double clamped = std::clamp(target_s, 0.0, duration_s);
         target_s_ = clamped;
         show_target_ = true;
 
         if (in_flight_ && (now_ms - started_ms_ < TIMEOUT_MS)) {
+            pending_ = clamped;
+            return std::nullopt;
+        }
+        if (!in_flight_ && min_interval_ms > 0 && started_ms_ > 0 && (now_ms - started_ms_ < min_interval_ms)) {
             pending_ = clamped;
             return std::nullopt;
         }
@@ -287,10 +298,14 @@ public:
         pending_.reset();
     }
 
-    /// Marks the active seek completed and returns any queued newer target to dispatch next.
-    [[nodiscard]] std::optional<double> on_seeked(int64_t now_ms) noexcept {
+    /// Marks the active seek completed and returns any queued newer target to dispatch next
+    /// (unless `min_interval_ms` defers it to `poll_pending`).
+    [[nodiscard]] std::optional<double> on_seeked(int64_t now_ms, int64_t min_interval_ms = 0) noexcept {
         in_flight_ = false;
         if (pending_) {
+            if (min_interval_ms > 0 && started_ms_ > 0 && (now_ms - started_ms_ < min_interval_ms)) {
+                return std::nullopt;
+            }
             const double next = *pending_;
             pending_.reset();
             in_flight_ = true;
@@ -300,6 +315,21 @@ public:
             return next;
         }
         return std::nullopt;
+    }
+
+    /// Dispatches a deferred queued seek once `min_interval_ms` has elapsed since the previous dispatch.
+    [[nodiscard]] std::optional<double> poll_pending(int64_t now_ms, int64_t min_interval_ms = 0) noexcept {
+        if (in_flight_ || !pending_) return std::nullopt;
+        if (min_interval_ms > 0 && started_ms_ > 0 && (now_ms - started_ms_ < min_interval_ms)) {
+            return std::nullopt;
+        }
+        const double next = *pending_;
+        pending_.reset();
+        in_flight_ = true;
+        started_ms_ = now_ms;
+        target_s_ = next;
+        show_target_ = true;
+        return next;
     }
 
     /// Clears stale displayed seek target once playback resumes or the post-seek frame has landed.

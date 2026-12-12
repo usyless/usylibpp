@@ -421,6 +421,18 @@ public:
             return MediaTickStatus::DeviceLost;
         }
 
+        // Dispatch any throttled scrub seek once the minimum pacing interval has elapsed.
+        if (scrubbing_ && !seek_state_.in_flight() && seek_state_.has_pending()) {
+            if (const auto next = seek_state_.poll_pending(now_ms(), SeekState::SCRUB_MIN_INTERVAL_MS)) {
+                if (FAILED(set_engine_time(*next, true))) {
+                    seek_state_.cancel_current();
+                }
+            }
+            if (!seek_frame_ready_ && !needs_retransfer_) {
+                return MediaTickStatus::NoChange;
+            }
+        }
+
         // While actively scrubbing with a seek in flight, avoid hammering IMFMediaEngine's
         // internal lock via OnVideoStreamTick on every mouse-move repaint until SEEKED arrives
         // (or a short grace window elapses in case an approximate seek was a same-keyframe no-op).
@@ -548,6 +560,7 @@ public:
         if (!engine_ || phase_ == LoadPhase::Idle || phase_ == LoadPhase::Failed) return;
         scrubbing_ = true;
         scrub_exact_pending_ = false;
+        seek_state_.clear_throttle();
         engine_->Pause();
     }
 
@@ -592,7 +605,8 @@ public:
             scrub_exact_target_s_ = std::clamp(target_s, 0.0, dur);
             scrub_exact_pending_ = true;
         }
-        if (const auto immediate = seek_state_.request(target_s, dur, now_ms())) {
+        const int64_t min_interval = scrubbing_ ? SeekState::SCRUB_MIN_INTERVAL_MS : 0;
+        if (const auto immediate = seek_state_.request(target_s, dur, now_ms(), min_interval)) {
             if (FAILED(set_engine_time(*immediate, scrubbing_))) {
                 seek_state_.cancel_current();
             }
@@ -821,7 +835,8 @@ private:
 
     void advance_seek() noexcept {
         seek_frame_ready_ = true;
-        if (const auto next = seek_state_.on_seeked(now_ms())) {
+        const int64_t min_interval = scrubbing_ ? SeekState::SCRUB_MIN_INTERVAL_MS : 0;
+        if (const auto next = seek_state_.on_seeked(now_ms(), min_interval)) {
             if (FAILED(set_engine_time(*next, scrubbing_))) {
                 seek_state_.cancel_current();
             }
