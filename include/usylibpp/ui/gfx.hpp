@@ -398,20 +398,27 @@ public:
         release();
     }
 
-    bool attach(Gfx& gfx, HWND hwnd, bool liquid_glass = false, bool opaque_hwnd = false) noexcept {
+    enum class SwapChainMode : uint8_t {
+        CompositionSequential = 0, // DComp premultiplied alpha, 2-buffer FLIP_SEQUENTIAL (partial dirty rects)
+        OpaqueHwnd,                // Opaque HWND, 2-buffer FLIP_SEQUENTIAL (Hardware Independent Flip)
+        CompositionDiscard,        // DComp premultiplied alpha, 3-buffer FLIP_DISCARD (full-frame, drop-friendly)
+    };
+
+    bool attach(Gfx& gfx, HWND hwnd, bool liquid_glass = false,
+                SwapChainMode swap_mode = SwapChainMode::CompositionSequential) noexcept {
         if (gfx_ != &gfx) {
             sync_glass_budget(false);
             gfx_ = &gfx;
         }
         hwnd_ = hwnd;
-        opaque_hwnd_ = opaque_hwnd;
-        liquid_glass_ = opaque_hwnd ? false : liquid_glass;
+        swap_mode_ = swap_mode;
+        liquid_glass_ = (swap_mode_ == SwapChainMode::OpaqueHwnd) ? false : liquid_glass;
         sync_glass_budget(liquid_glass_);
         return rebuild();
     }
 
     void set_liquid_glass(bool on) noexcept {
-        if (opaque_hwnd_) on = false;
+        if (swap_mode_ == SwapChainMode::OpaqueHwnd) on = false;
         if (liquid_glass_ == on) return;
         liquid_glass_ = on;
         sync_glass_budget(on);
@@ -420,7 +427,8 @@ public:
     }
 
     [[nodiscard]] bool liquid_glass() const noexcept { return liquid_glass_; }
-    [[nodiscard]] bool opaque_hwnd() const noexcept { return opaque_hwnd_; }
+    [[nodiscard]] SwapChainMode swap_mode() const noexcept { return swap_mode_; }
+    [[nodiscard]] bool opaque_hwnd() const noexcept { return swap_mode_ == SwapChainMode::OpaqueHwnd; }
     [[nodiscard]] bool is_hdr() const noexcept { return hdr_; }
     [[nodiscard]] DXGI_FORMAT pixel_format() const noexcept {
         return hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -462,7 +470,9 @@ public:
         }
         sync_glass_budget(liquid_glass_);
         // Keep the HWND's DirectComposition target alive across swap-effect rebuilds on theme/HDR switches.
-        const bool keep_dcomp = (!opaque_hwnd_ && dcomp_ && dcomp_target_ && visual_ && epoch_ == gfx_->epoch());
+        const bool is_opaque_hwnd = (swap_mode_ == SwapChainMode::OpaqueHwnd);
+        const bool is_discard = (swap_mode_ == SwapChainMode::CompositionDiscard);
+        const bool keep_dcomp = (!is_opaque_hwnd && dcomp_ && dcomp_target_ && visual_ && epoch_ == gfx_->epoch());
         if (keep_dcomp) {
             release_swap_and_dc();
         } else {
@@ -488,10 +498,10 @@ public:
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.SampleDesc.Count = 1;
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        desc.BufferCount = 2;
-        desc.Scaling = opaque_hwnd_ ? DXGI_SCALING_NONE : DXGI_SCALING_STRETCH;
-        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        desc.AlphaMode = opaque_hwnd_ ? DXGI_ALPHA_MODE_IGNORE : DXGI_ALPHA_MODE_PREMULTIPLIED;
+        desc.BufferCount = is_discard ? 3u : 2u;
+        desc.Scaling = is_opaque_hwnd ? DXGI_SCALING_NONE : DXGI_SCALING_STRETCH;
+        desc.SwapEffect = is_discard ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        desc.AlphaMode = is_opaque_hwnd ? DXGI_ALPHA_MODE_IGNORE : DXGI_ALPHA_MODE_PREMULTIPLIED;
         if (!gfx_->refresh_dxgi_factory()) {
             release();
             return false;
@@ -499,7 +509,7 @@ public:
 
         hdr_ = false;
         sdr_white_scale_ = 1.0f;
-        if (opaque_hwnd_) {
+        if (is_opaque_hwnd) {
             wil::com_ptr<IDXGISwapChain1> sc1;
             if (FAILED(gfx_->dxgi_factory()->CreateSwapChainForHwnd(gfx_->d3d(), hwnd_, &desc, nullptr, nullptr, &sc1)) || !sc1) {
                 release();
@@ -730,7 +740,9 @@ public:
             full_redraw = true;
         }
         const float s = scale();
-        if (capture_) full_redraw = true;
+        const bool is_opaque_hwnd = (swap_mode_ == SwapChainMode::OpaqueHwnd);
+        const bool is_discard = (swap_mode_ == SwapChainMode::CompositionDiscard);
+        if (capture_ || is_discard) full_redraw = true;
         // Liquid Glass drag frames are paced against DWM below so the swapchain flip and the HWND move
         // land in the same composition pass.
         const bool paced = liquid_glass_ && (present_mode == PresentMode::PacedDrag);
@@ -749,16 +761,16 @@ public:
         if (p.skip) return true;
 
         present_rects_.clear();
-        const D2D1_COLOR_F clear_col = opaque_hwnd_ ? D2D1::ColorF(0, 0, 0, 1) : D2D1::ColorF(0, 0, 0, 0);
+        const D2D1_COLOR_F clear_col = is_opaque_hwnd ? D2D1::ColorF(0, 0, 0, 1) : D2D1::ColorF(0, 0, 0, 0);
         dc_->BeginDraw();
         dc_->SetTransform(D2D1::Matrix3x2F::Identity());
         if (p.full) {
             dc_->Clear(clear_col);
             draw_fn(std::nullopt, true);
         } else {
-            if (!opaque_hwnd_) present_rects_.reserve(p.render_rects.size());
+            if (!is_opaque_hwnd) present_rects_.reserve(p.render_rects.size());
             for (const PixelRect& pr : p.render_rects) {
-                if (!opaque_hwnd_) present_rects_.emplace_back(pr.left, pr.top, pr.right, pr.bottom);
+                if (!is_opaque_hwnd) present_rects_.emplace_back(pr.left, pr.top, pr.right, pr.bottom);
                 const D2D1_RECT_F clip = D2D1::RectF(
                     static_cast<float>(pr.left) / s,
                     static_cast<float>(pr.top) / s,
@@ -792,7 +804,8 @@ public:
             DXGI_PRESENT_PARAMETERS params{};
             // On opaque HWND swapchains, omit DXGI dirty rects from Present1 (while still clipping
             // D2D drawing above) so DWM can promote full-frame flips to Hardware Independent Flip.
-            if (!p.full && !opaque_hwnd_) {
+            // On FLIP_DISCARD swapchains, p.full is always true so DirtyRectsCount stays 0.
+            if (!p.full && !is_opaque_hwnd && !is_discard) {
                 params.DirtyRectsCount = static_cast<UINT>(present_rects_.size());
                 params.pDirtyRects = present_rects_.data();
             }
@@ -860,7 +873,7 @@ private:
     bool create_target() noexcept {
         wil::com_ptr<IDXGISurface> surface;
         if (FAILED(swap_->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
-        const auto alpha_mode = opaque_hwnd_ ? D2D1_ALPHA_MODE_IGNORE : D2D1_ALPHA_MODE_PREMULTIPLIED;
+        const auto alpha_mode = (swap_mode_ == SwapChainMode::OpaqueHwnd) ? D2D1_ALPHA_MODE_IGNORE : D2D1_ALPHA_MODE_PREMULTIPLIED;
         const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                                                    D2D1::PixelFormat(pixel_format(), alpha_mode), dpi_, dpi_);
         if (FAILED(dc_->CreateBitmapFromDxgiSurface(surface.get(), &props, &target_))) return false;
@@ -990,7 +1003,7 @@ private:
     std::optional<std::filesystem::path> capture_;
     bool capture_ok_ = false;
     bool liquid_glass_ = false;
-    bool opaque_hwnd_ = false;
+    SwapChainMode swap_mode_ = SwapChainMode::CompositionSequential;
     bool counted_glass_ = false;
     bool hdr_ = false;
     float sdr_white_scale_ = 1.0f;
