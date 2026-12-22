@@ -764,3 +764,11 @@ if (USYLIBPP_IS_TOP_LEVEL)
         )
     endif()
 endif()
+
+if(NOT TARGET usylibpp_check_dependencies)
+    add_custom_target(usylibpp_check_dependencies
+        COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/cmake/CheckDependencies.cmake"
+        COMMENT "[${PROJECT_NAME}] Checking for newer dependency versions..."
+        USES_TERMINAL
+    )
+endif()
