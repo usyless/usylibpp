@@ -67,7 +67,7 @@ set_tracked_cache_version(USYLIBPP_EVERYTHING_EXE_VERSION "1.5.0.1427b" "Voidtoo
 set_tracked_cache_version(USYLIBPP_MIMALLOC_VERSION "v3.7.2" "Version (git tag/branch) to use for mimalloc")
 set_tracked_cache_version(USYLIBPP_SQLITE_YEAR "2026" "SQLite amalgamation release year")
 set_tracked_cache_version(USYLIBPP_SQLITE_VERSION "3550000" "SQLite amalgamation release")
-set_tracked_cache_version(USYLIBPP_GLAZE_VERSION "v9.1.0" "glaze git tag")
+set_tracked_cache_version(USYLIBPP_GLAZE_VERSION "2a8d888dcd0d90d181d33d9b8c2dc5687fd473c1" "glaze git tag")
 
 message(STATUS "[usylibpp] WIL version (USYLIBPP_WIL_GIT_TAG): ${USYLIBPP_WIL_GIT_TAG}")
 message(STATUS "[usylibpp] WinToast version (USYLIBPP_WINTOAST_GIT_TAG): ${USYLIBPP_WINTOAST_GIT_TAG}")
