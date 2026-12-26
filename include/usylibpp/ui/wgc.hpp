@@ -489,9 +489,13 @@ inline void gpu_copy_clamped(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst_tex,
 }
 
 /// CPU bilinear down/upscale fallback used only when ID3D11VideoProcessor is unavailable (e.g., WARP).
+/// If `dst_pitch == 0`, assumes tightly packed rows (`dst_w * 4` bytes).
 inline void cpu_scale_bgra_bilinear(const uint8_t* src, UINT src_w, UINT src_h, UINT src_pitch,
-                                    uint8_t* dst, UINT dst_w, UINT dst_h) noexcept {
+                                    uint8_t* dst, UINT dst_w, UINT dst_h, UINT dst_pitch = 0u) noexcept {
     if (!src || !dst || src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0) return;
+    const UINT row_bytes = dst_w * 4u;
+    const UINT out_pitch = (dst_pitch > 0u) ? dst_pitch : row_bytes;
+    if (out_pitch < row_bytes) return;
     const float sx_ratio = static_cast<float>(src_w) / static_cast<float>(dst_w);
     const float sy_ratio = static_cast<float>(src_h) / static_cast<float>(dst_h);
     const UINT max_x = src_w - 1u;
@@ -506,7 +510,7 @@ inline void cpu_scale_bgra_bilinear(const uint8_t* src, UINT src_w, UINT src_h, 
 
         const uint8_t* row0 = src + (static_cast<size_t>(y0) * src_pitch);
         const uint8_t* row1 = src + (static_cast<size_t>(y1) * src_pitch);
-        uint8_t* out_row = dst + (static_cast<size_t>(y) * dst_w * 4u);
+        uint8_t* out_row = dst + (static_cast<size_t>(y) * out_pitch);
 
         for (UINT x = 0; x < dst_w; ++x) {
             const float fx = std::max(0.0f, ((static_cast<float>(x) + 0.5f) * sx_ratio) - 0.5f);
