@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -138,7 +139,10 @@ public:
     using CustomDecoder = std::function<bool(const std::wstring& path, UINT px, Raster& out)>;
 
     /// `full` decodes the image itself (WIC) at up to `px` before falling back to the shell thumbnail: used for previews.
-    explicit Thumbs(size_t max_bitmaps = 240, bool full = false) : max_bitmaps_{max_bitmaps}, full_{full} {}
+    explicit Thumbs(size_t max_bitmaps = 240, bool full = false, size_t max_failed = 0)
+        : max_bitmaps_{max_bitmaps},
+          max_failed_{max_failed > 0 ? max_failed : std::max<size_t>(max_bitmaps * 4u, 512u)},
+          full_{full} {}
     Thumbs(const Thumbs&) = delete;
     Thumbs& operator=(const Thumbs&) = delete;
     Thumbs(Thumbs&&) = delete;
@@ -230,12 +234,13 @@ public:
     }
 
     [[nodiscard]] bool failed(uint64_t id) const { return failed_.contains(id); }
+    [[nodiscard]] size_t failed_count() const noexcept { return failed_.size(); }
 
     /// UI thread: seeds the GPU bitmap cache directly with an already-uploaded bitmap (e.g. promoted
     /// from an in-memory live capture), avoiding redundant disk read + decode + upload.
     void seed(uint64_t id, wil::com_ptr<ID2D1Bitmap1> bmp, UINT px) {
         if (!bmp || px == 0u) return;
-        failed_.erase(id);
+        erase_failed(id);
         if (const auto existing = bitmaps_.find(id); existing != bitmaps_.end()) {
             if (px >= existing->second.px) {
                 existing->second.bmp = std::move(bmp);
@@ -264,7 +269,7 @@ public:
         for (auto& d : done_scratch_) {
             if (d.pixels.empty() || d.w == 0 || d.h == 0 || d.w > 16384u || d.h > 16384u ||
                 d.pixels.size() < static_cast<size_t>(d.w) * d.h * 4u) {
-                failed_.insert(d.id);
+                record_failed(d.id);
                 continue;
             }
             wil::com_ptr<ID2D1Bitmap1> bmp;
@@ -272,7 +277,7 @@ public:
             const HRESULT hr = dc->CreateBitmap(D2D1::SizeU(d.w, d.h), d.pixels.data(), d.w * 4u, &props, &bmp);
             if (FAILED(hr)) {
                 if (hr != D2DERR_RECREATE_TARGET && hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET) {
-                    failed_.insert(d.id);
+                    record_failed(d.id);
                 }
                 continue;
             }
@@ -303,36 +308,63 @@ public:
     }
 
     void evict(uint64_t id) {
-        failed_.erase(id);
+        erase_failed(id);
         if (const auto it = bitmaps_.find(id); it != bitmaps_.end()) {
             lru_.erase(it->second.lru);
             bitmaps_.erase(it);
         }
     }
 
-    /// Drops every bitmap, queued request and failure (frees preview memory once the viewer closes).
+    /// Drops every bitmap, queued request and failure, releasing container bucket arrays and deque blocks.
     void clear() {
+        std::unordered_set<uint64_t> drop_pending;
+        std::deque<Req> drop_queue;
+        std::vector<Done> drop_done;
         {
             const std::scoped_lock lk{m_};
             ++clear_gen_;
-            pending_.clear();
-            queue_.clear();
-            done_.clear();
-            done_.shrink_to_fit();
+            drop_pending.swap(pending_);
+            drop_queue.swap(queue_);
+            drop_done.swap(done_);
             has_done_.store(false, std::memory_order_release);
         }
-        done_scratch_.clear();
-        done_scratch_.shrink_to_fit();
-        reset_gpu();
-        failed_.clear();
+        decltype(done_scratch_){}.swap(done_scratch_);
+        decltype(bitmaps_){}.swap(bitmaps_);
+        lru_.clear();
+        clear_failed();
     }
 
-    void clear_failed() noexcept { failed_.clear(); }
+    void clear_failed() {
+        decltype(failed_){}.swap(failed_);
+        failed_lru_.clear();
+    }
 
 private:
     size_t max_bitmaps_;
+    size_t max_failed_;
     bool full_;
     CustomDecoder custom_decoder_;
+
+    void record_failed(uint64_t id) {
+        if (max_failed_ == 0u) return;
+        if (const auto it = failed_.find(id); it != failed_.end()) {
+            failed_lru_.splice(failed_lru_.begin(), failed_lru_, it->second);
+            return;
+        }
+        failed_lru_.push_front(id);
+        failed_[id] = failed_lru_.begin();
+        while (failed_.size() > max_failed_) {
+            failed_.erase(failed_lru_.back());
+            failed_lru_.pop_back();
+        }
+    }
+
+    void erase_failed(uint64_t id) noexcept {
+        if (const auto it = failed_.find(id); it != failed_.end()) {
+            failed_lru_.erase(it->second);
+            failed_.erase(it);
+        }
+    }
 
     struct Req {
         uint64_t id = 0;
@@ -371,7 +403,17 @@ private:
             std::shared_ptr<ByteBufferPool> pool;
             {
                 std::unique_lock lk{m_};
-                cv_.wait(lk, [&] { return stopping_ || st.stop_requested() || !queue_.empty(); });
+                while (!stopping_ && !st.stop_requested() && queue_.empty()) {
+                    if (decode_scratch.capacity() > 0u) {
+                        if (!cv_.wait_for(lk, std::chrono::seconds{15}, [&] { return stopping_ || st.stop_requested() || !queue_.empty(); })) {
+                            lk.unlock();
+                            decode_scratch.reset();
+                            lk.lock();
+                        }
+                    } else {
+                        cv_.wait(lk, [&] { return stopping_ || st.stop_requested() || !queue_.empty(); });
+                    }
+                }
                 if (stopping_ || st.stop_requested()) return;
                 r = std::move(queue_.front());
                 queue_.pop_front();
@@ -393,8 +435,7 @@ private:
                 if (full_) {
                     (void)load_full(r, d, wic.get(), pool ? nullptr : &decode_scratch, pool.get());
                     if (decode_scratch.capacity() > (32u << 20u)) {
-                        decode_scratch.clear();
-                        decode_scratch.shrink_to_fit();
+                        decode_scratch.reset();
                     }
                 } else {
                     load(r, d);
@@ -487,7 +528,8 @@ private:
 
     std::unordered_map<uint64_t, Entry> bitmaps_;
     std::list<uint64_t> lru_;
-    std::unordered_set<uint64_t> failed_;
+    std::unordered_map<uint64_t, std::list<uint64_t>::iterator> failed_;
+    std::list<uint64_t> failed_lru_;
 };
 
 } // namespace usylibpp::ui
