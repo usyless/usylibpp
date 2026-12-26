@@ -31,6 +31,7 @@
 #include "time.hpp" // IWYU pragma: export
 #include "print.hpp" // IWYU pragma: export
 #include "util/worker.hpp" // IWYU pragma: export
+#include "util/byte_buffer.hpp" // IWYU pragma: export
 #include "util/timer.hpp" // IWYU pragma: export
 #include "util/interval.hpp" // IWYU pragma: export
 #include "util/startup_logic.hpp" // IWYU pragma: export

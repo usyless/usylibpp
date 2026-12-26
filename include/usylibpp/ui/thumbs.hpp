@@ -3,6 +3,7 @@
 #include "gfx.hpp"
 #include "image_orientation.hpp"
 
+#include <usylibpp/util/byte_buffer.hpp>
 #include <usylibpp/windows.hpp>
 
 #include <shobjidl.h>
@@ -30,7 +31,7 @@ namespace usylibpp::ui {
 struct Raster {
     UINT w = 0;
     UINT h = 0;
-    std::vector<uint8_t> pixels;
+    ByteBuffer pixels;
 };
 
 /// Decodes the first frame of an image with WIC, upright (EXIF orientation applied) and scaled down to fit
@@ -38,7 +39,7 @@ struct Raster {
 /// Any thread with COM initialised.
 inline std::optional<Raster> decode_image(const std::wstring& path, UINT max_px, bool premultiplied,
                                           IWICImagingFactory* shared_wic = nullptr, uint64_t max_pixels = 0,
-                                          std::vector<uint8_t>* scratch = nullptr) {
+                                          ByteBuffer* scratch = nullptr) {
     constexpr uint64_t MAX_DECODE_PIXELS = 1ull << 29u; // 2 GiB at 4 bytes/pixel
     const uint64_t pixel_limit = (max_pixels > 0 && max_pixels < MAX_DECODE_PIXELS) ? max_pixels : MAX_DECODE_PIXELS;
     wil::com_ptr<IWICImagingFactory> owned_wic;
@@ -101,18 +102,18 @@ inline std::optional<Raster> decode_image(const std::wstring& path, UINT max_px,
     const size_t byte_size = static_cast<size_t>(total_pixels) * 4u;
     Raster r;
     if (exif_orientation_swaps_dims(orientation)) {
-        std::vector<uint8_t> local_scratch;
-        std::vector<uint8_t>& decode_buf = scratch ? *scratch : local_scratch;
-        decode_buf.resize(byte_size);
+        ByteBuffer local_scratch;
+        ByteBuffer& decode_buf = scratch ? *scratch : local_scratch;
+        decode_buf.resize_for_overwrite(byte_size);
         if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(byte_size), decode_buf.data()))) return std::nullopt;
         r.w = raw_h;
         r.h = raw_w;
-        r.pixels.resize(byte_size);
+        r.pixels.resize_for_overwrite(byte_size);
         apply_exif_orientation_transpose<4>(decode_buf.data(), raw_w, raw_h, r.pixels.data(), static_cast<size_t>(r.w) * 4u, orientation);
     } else {
         r.w = raw_w;
         r.h = raw_h;
-        r.pixels.resize(byte_size);
+        r.pixels.resize_for_overwrite(byte_size);
         if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(byte_size), r.pixels.data()))) return std::nullopt;
         if (orientation >= 2u && orientation <= 4u) {
             apply_exif_orientation_inplace<4>(r.pixels.data(), r.w, r.h, orientation);
@@ -311,7 +312,7 @@ private:
         UINT w = 0;
         UINT h = 0;
         UINT px = 0;
-        std::vector<uint8_t> pixels;
+        ByteBuffer pixels;
     };
     struct Entry {
         wil::com_ptr<ID2D1Bitmap1> bmp;
@@ -326,7 +327,7 @@ private:
         const usylibpp::windows::COMWrapper<false> com{com_flags};
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         wil::com_ptr<IWICImagingFactory> wic;
-        std::vector<uint8_t> decode_scratch;
+        ByteBuffer decode_scratch;
         if (full_) {
             if (FAILED(CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
                 wic.reset();
@@ -380,7 +381,7 @@ private:
         }
     }
 
-    static bool load_full(const Req& r, Done& d, IWICImagingFactory* wic, std::vector<uint8_t>* scratch = nullptr) {
+    static bool load_full(const Req& r, Done& d, IWICImagingFactory* wic, ByteBuffer* scratch = nullptr) {
         auto img = decode_image(r.path, r.px, true, wic, 0, scratch);
         if (!img) return false;
         d.w = img->w;
@@ -414,7 +415,7 @@ private:
         bi.bmiHeader.biCompression = BI_RGB;
         const wil::unique_hdc_window screen{GetDC(nullptr)};
         if (!screen) return;
-        d.pixels.resize(static_cast<size_t>(w) * h * 4);
+        d.pixels.resize_for_overwrite(static_cast<size_t>(w) * h * 4);
         if (GetDIBits(screen.get(), bmp.get(), 0, h, d.pixels.data(), &bi, DIB_RGB_COLORS) != static_cast<int>(h)) {
             d.pixels.clear();
             return;
