@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -151,6 +152,12 @@ public:
         resize_for_overwrite(n);
     }
 
+    ByteBuffer(std::initializer_list<uint8_t> init) {
+        if (init.size() > 0u) {
+            assign(init.begin(), init.size());
+        }
+    }
+
     ByteBuffer(const ByteBuffer& other) {
         if (other.size_ > 0u) {
             data_ = std::make_unique_for_overwrite<uint8_t[]>(other.size_);
@@ -186,6 +193,20 @@ public:
 
     ~ByteBuffer() noexcept {
         release_storage();
+    }
+
+    /// Ensures capacity is at least `new_cap` bytes without changing `size()` or zero-initializing new capacity.
+    void reserve(size_t new_cap) {
+        if (new_cap <= capacity_) return;
+        auto next = std::make_unique_for_overwrite<uint8_t[]>(new_cap);
+        const size_t keep = size_;
+        if (keep > 0u && data_) {
+            std::memcpy(next.get(), data_.get(), keep);
+        }
+        release_storage();
+        data_ = std::move(next);
+        size_ = keep;
+        capacity_ = new_cap;
     }
 
     /// Resizes to `n` bytes without zero-initializing new bytes and without preserving prior bytes on reallocation.

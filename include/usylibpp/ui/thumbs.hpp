@@ -39,7 +39,8 @@ struct Raster {
 /// Any thread with COM initialised.
 inline std::optional<Raster> decode_image(const std::wstring& path, UINT max_px, bool premultiplied,
                                           IWICImagingFactory* shared_wic = nullptr, uint64_t max_pixels = 0,
-                                          ByteBuffer* scratch = nullptr) {
+                                          ByteBuffer* scratch = nullptr,
+                                          ByteBufferPool* buffer_pool = nullptr) {
     constexpr uint64_t MAX_DECODE_PIXELS = 1ull << 29u; // 2 GiB at 4 bytes/pixel
     const uint64_t pixel_limit = (max_pixels > 0 && max_pixels < MAX_DECODE_PIXELS) ? max_pixels : MAX_DECODE_PIXELS;
     wil::com_ptr<IWICImagingFactory> owned_wic;
@@ -103,17 +104,22 @@ inline std::optional<Raster> decode_image(const std::wstring& path, UINT max_px,
     Raster r;
     if (exif_orientation_swaps_dims(orientation)) {
         ByteBuffer local_scratch;
+        if (!scratch && buffer_pool) {
+            local_scratch = buffer_pool->acquire(byte_size);
+        }
         ByteBuffer& decode_buf = scratch ? *scratch : local_scratch;
-        decode_buf.resize_for_overwrite(byte_size);
+        if (decode_buf.size() != byte_size) {
+            decode_buf.resize_for_overwrite(byte_size);
+        }
         if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(byte_size), decode_buf.data()))) return std::nullopt;
         r.w = raw_h;
         r.h = raw_w;
-        r.pixels.resize_for_overwrite(byte_size);
+        r.pixels = buffer_pool ? buffer_pool->acquire(byte_size) : ByteBuffer(byte_size);
         apply_exif_orientation_transpose<4>(decode_buf.data(), raw_w, raw_h, r.pixels.data(), static_cast<size_t>(r.w) * 4u, orientation);
     } else {
         r.w = raw_w;
         r.h = raw_h;
-        r.pixels.resize_for_overwrite(byte_size);
+        r.pixels = buffer_pool ? buffer_pool->acquire(byte_size) : ByteBuffer(byte_size);
         if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(byte_size), r.pixels.data()))) return std::nullopt;
         if (orientation >= 2u && orientation <= 4u) {
             apply_exif_orientation_inplace<4>(r.pixels.data(), r.w, r.h, orientation);
@@ -142,6 +148,12 @@ public:
     /// Sets an optional custom decoder callback. Must be called before `start()`.
     void set_custom_decoder(CustomDecoder decoder) {
         custom_decoder_ = std::move(decoder);
+    }
+
+    /// Sets an optional shared `ByteBufferPool` used for large preview decode allocations.
+    void set_buffer_pool(const std::shared_ptr<ByteBufferPool>& pool) {
+        const std::scoped_lock lk{m_};
+        buffer_pool_ = pool;
     }
 
     void start(HWND notify, UINT msg, unsigned threads = 3) {
@@ -218,6 +230,27 @@ public:
     }
 
     [[nodiscard]] bool failed(uint64_t id) const { return failed_.contains(id); }
+
+    /// UI thread: seeds the GPU bitmap cache directly with an already-uploaded bitmap (e.g. promoted
+    /// from an in-memory live capture), avoiding redundant disk read + decode + upload.
+    void seed(uint64_t id, wil::com_ptr<ID2D1Bitmap1> bmp, UINT px) {
+        if (!bmp || px == 0u) return;
+        failed_.erase(id);
+        if (const auto existing = bitmaps_.find(id); existing != bitmaps_.end()) {
+            if (px >= existing->second.px) {
+                existing->second.bmp = std::move(bmp);
+                existing->second.px = px;
+            }
+            lru_.splice(lru_.begin(), lru_, existing->second.lru);
+        } else {
+            lru_.push_front(id);
+            bitmaps_[id] = {.bmp = std::move(bmp), .lru = lru_.begin(), .px = px};
+            while (bitmaps_.size() > max_bitmaps_) {
+                bitmaps_.erase(lru_.back());
+                lru_.pop_back();
+            }
+        }
+    }
 
     /// UI thread: turn finished decodes into device bitmaps.
     bool process(ID2D1DeviceContext* dc) {
@@ -335,12 +368,14 @@ private:
         }
         while (!st.stop_requested()) {
             Req r;
+            std::shared_ptr<ByteBufferPool> pool;
             {
                 std::unique_lock lk{m_};
                 cv_.wait(lk, [&] { return stopping_ || st.stop_requested() || !queue_.empty(); });
                 if (stopping_ || st.stop_requested()) return;
                 r = std::move(queue_.front());
                 queue_.pop_front();
+                pool = buffer_pool_.lock();
             }
             Done d{.id = r.id};
             d.px = r.px;
@@ -356,7 +391,7 @@ private:
             }
             if (!handled) {
                 if (full_) {
-                    (void)load_full(r, d, wic.get(), &decode_scratch);
+                    (void)load_full(r, d, wic.get(), pool ? nullptr : &decode_scratch, pool.get());
                     if (decode_scratch.capacity() > (32u << 20u)) {
                         decode_scratch.clear();
                         decode_scratch.shrink_to_fit();
@@ -381,8 +416,9 @@ private:
         }
     }
 
-    static bool load_full(const Req& r, Done& d, IWICImagingFactory* wic, ByteBuffer* scratch = nullptr) {
-        auto img = decode_image(r.path, r.px, true, wic, 0, scratch);
+    static bool load_full(const Req& r, Done& d, IWICImagingFactory* wic, ByteBuffer* scratch = nullptr,
+                          ByteBufferPool* pool = nullptr) {
+        auto img = decode_image(r.path, r.px, true, wic, 0, scratch, pool);
         if (!img) return false;
         d.w = img->w;
         d.h = img->h;
@@ -446,6 +482,7 @@ private:
     std::atomic<bool> has_done_{false};
     uint64_t clear_gen_ = 0;
     bool stopping_ = false;
+    std::weak_ptr<ByteBufferPool> buffer_pool_;
     std::vector<std::jthread> workers_;
 
     std::unordered_map<uint64_t, Entry> bitmaps_;

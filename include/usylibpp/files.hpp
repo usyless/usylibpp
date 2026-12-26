@@ -24,11 +24,24 @@ namespace usylibpp::files {
         if (size < 0) return std::nullopt;
         file.seekg(0, std::ios::beg);
 
-        std::string buffer(static_cast<std::size_t>(size), '\0');
-
+        std::string buffer;
+#if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
+        bool read_ok = true;
+        buffer.resize_and_overwrite(static_cast<std::size_t>(size), [&](char* p, std::size_t n) -> std::size_t {
+            if (n == 0u) return 0u;
+            if (!file.read(p, static_cast<std::streamsize>(n))) {
+                read_ok = false;
+                return 0u;
+            }
+            return n;
+        });
+        if (!read_ok) return std::nullopt;
+#else
+        buffer.resize(static_cast<std::size_t>(size));
         if (size > 0 && !file.read(buffer.data(), static_cast<std::streamsize>(size))) {
             return std::nullopt;
         }
+#endif
 
         return buffer;
     }

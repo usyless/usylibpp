@@ -232,16 +232,22 @@ public:
                int64_t min_update_interval_100ns = 0,
                ABI::Windows::Graphics::DirectX::DirectXPixelFormat format =
                    ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
-               bool report_dirty_regions = false) noexcept {
+               bool report_dirty_regions = false,
+               IGraphicsCaptureItemInterop* cached_item_interop = nullptr,
+               ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2* cached_pool_statics = nullptr) noexcept {
         stop();
         if (!winrt_dev || !hmon) return false;
         winrt_dev_ = winrt_dev;
         num_buffers_ = std::max<INT32>(1, num_buffers);
         format_ = format;
 
-        wil::com_ptr<IGraphicsCaptureItemInterop> interop;
-        if (FAILED(get_activation_factory(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem, interop)) || !interop) {
-            return false;
+        wil::com_ptr<IGraphicsCaptureItemInterop> owned_interop;
+        IGraphicsCaptureItemInterop* interop = cached_item_interop;
+        if (!interop) {
+            if (FAILED(get_activation_factory(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem, owned_interop)) || !owned_interop) {
+                return false;
+            }
+            interop = owned_interop.get();
         }
         if (FAILED(interop->CreateForMonitor(hmon, IID_PPV_ARGS(&item_))) || !item_) {
             return false;
@@ -254,11 +260,15 @@ public:
         }
         pool_size_ = sz;
 
-        wil::com_ptr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2> pool_statics;
-        if (FAILED(get_activation_factory(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool, pool_statics)) ||
-            !pool_statics) {
-            stop();
-            return false;
+        wil::com_ptr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2> owned_pool_statics;
+        ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2* pool_statics = cached_pool_statics;
+        if (!pool_statics) {
+            if (FAILED(get_activation_factory(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool, owned_pool_statics)) ||
+                !owned_pool_statics) {
+                stop();
+                return false;
+            }
+            pool_statics = owned_pool_statics.get();
         }
         if (FAILED(pool_statics->CreateFreeThreaded(
                 winrt_dev_.get(),
