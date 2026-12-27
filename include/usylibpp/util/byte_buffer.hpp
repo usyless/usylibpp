@@ -254,6 +254,16 @@ public:
         pool_.reset();
     }
 
+    /// Detaches this buffer from its originating `ByteBufferPool` so subsequent reallocations
+    /// or destruction free storage directly instead of recycling mismatched intermediate buffers.
+    void detach_pool() noexcept {
+        pool_.reset();
+    }
+
+    [[nodiscard]] bool is_pooled() const noexcept {
+        return !pool_.expired();
+    }
+
     void shrink_to_fit() {
         if (size_ == 0u) {
             release_storage();
@@ -315,8 +325,8 @@ private:
 inline ByteBuffer ByteBufferPool::acquire(size_t size) {
     ByteBuffer out;
     if (size == 0u) return out;
-    out.pool_ = weak_from_this();
     if (size >= min_pooled_bytes_) {
+        out.pool_ = weak_from_this();
         if (auto e = pop_best_fit(size); e.ptr) {
             out.data_ = std::move(e.ptr);
             out.size_ = size;

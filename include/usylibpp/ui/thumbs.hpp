@@ -472,7 +472,7 @@ private:
         if (FAILED(SHCreateItemFromParsingName(r.path.c_str(), nullptr, IID_PPV_ARGS(&factory)))) return;
         HBITMAP raw = nullptr;
         if (FAILED(factory->GetImage(SIZE{static_cast<LONG>(r.px), static_cast<LONG>(r.px)},
-                                     static_cast<SIIGBF>(static_cast<unsigned>(SIIGBF_RESIZETOFIT) | static_cast<unsigned>(SIIGBF_BIGGERSIZEOK)), &raw)) || !raw) return;
+                                     SIIGBF_RESIZETOFIT, &raw)) || !raw) return;
         const wil::unique_hbitmap bmp{raw};
 
         BITMAP info{};
@@ -508,8 +508,56 @@ private:
         if (!any_alpha) {
             for (size_t i = 3; i < d.pixels.size(); i += 4) d.pixels[i] = 255;
         }
-        d.w = w;
-        d.h = h;
+        // Defense-in-depth: if a shell thumbnail extractor ignored SIIGBF_RESIZETOFIT and returned an
+        // oversized bitmap, downsample on the worker thread so the GPU thumbnail cache never bloats.
+        const UINT longest = std::max(w, h);
+        if (longest > r.px * 2u) {
+            const double scale = static_cast<double>(r.px) / static_cast<double>(longest);
+            const UINT dw = std::max<UINT>(1u, static_cast<UINT>(std::lround(static_cast<double>(w) * scale)));
+            const UINT dh = std::max<UINT>(1u, static_cast<UINT>(std::lround(static_cast<double>(h) * scale)));
+            ByteBuffer scaled(static_cast<size_t>(dw) * dh * 4u);
+            const float sx_ratio = static_cast<float>(w) / static_cast<float>(dw);
+            const float sy_ratio = static_cast<float>(h) / static_cast<float>(dh);
+            const UINT max_x = w - 1u;
+            const UINT max_y = h - 1u;
+            const uint8_t* src_base = d.pixels.data();
+            const size_t src_pitch = static_cast<size_t>(w) * 4u;
+            const size_t dst_pitch = static_cast<size_t>(dw) * 4u;
+            for (UINT y = 0; y < dh; ++y) {
+                const float fy = std::max(0.0f, ((static_cast<float>(y) + 0.5f) * sy_ratio) - 0.5f);
+                const UINT y0 = std::min(static_cast<UINT>(fy), max_y);
+                const UINT y1 = std::min(y0 + 1u, max_y);
+                const float wy = fy - static_cast<float>(y0);
+                const float wy0 = 1.0f - wy;
+                const uint8_t* row0 = src_base + (static_cast<size_t>(y0) * src_pitch);
+                const uint8_t* row1 = src_base + (static_cast<size_t>(y1) * src_pitch);
+                uint8_t* out_row = scaled.data() + (static_cast<size_t>(y) * dst_pitch);
+                for (UINT x = 0; x < dw; ++x) {
+                    const float fx = std::max(0.0f, ((static_cast<float>(x) + 0.5f) * sx_ratio) - 0.5f);
+                    const UINT x0 = std::min(static_cast<UINT>(fx), max_x);
+                    const UINT x1 = std::min(x0 + 1u, max_x);
+                    const float wx = fx - static_cast<float>(x0);
+                    const float wx0 = 1.0f - wx;
+                    const uint8_t* p00 = row0 + (static_cast<size_t>(x0) * 4u);
+                    const uint8_t* p10 = row0 + (static_cast<size_t>(x1) * 4u);
+                    const uint8_t* p01 = row1 + (static_cast<size_t>(x0) * 4u);
+                    const uint8_t* p11 = row1 + (static_cast<size_t>(x1) * 4u);
+                    uint8_t* o = out_row + (static_cast<size_t>(x) * 4u);
+                    for (int c = 0; c < 4; ++c) {
+                        const float top = (static_cast<float>(p00[c]) * wx0) + (static_cast<float>(p10[c]) * wx);
+                        const float bot = (static_cast<float>(p01[c]) * wx0) + (static_cast<float>(p11[c]) * wx);
+                        const int val = static_cast<int>(std::lround((top * wy0) + (bot * wy)));
+                        o[c] = static_cast<uint8_t>(std::clamp(val, 0, 255));
+                    }
+                }
+            }
+            d.pixels = std::move(scaled);
+            d.w = dw;
+            d.h = dh;
+        } else {
+            d.w = w;
+            d.h = h;
+        }
     }
 
     HWND notify_ = nullptr;

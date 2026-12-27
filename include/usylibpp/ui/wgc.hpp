@@ -328,6 +328,7 @@ public:
             stop();
             return false;
         }
+        ++pool_gen_;
         return true;
     }
 
@@ -344,6 +345,7 @@ public:
         handler_.reset();
         winrt_dev_.reset();
         pool_size_ = {};
+        ++pool_gen_;
     }
 
     [[nodiscard]] bool active() const noexcept { return session_ != nullptr && frame_pool_ != nullptr; }
@@ -351,6 +353,7 @@ public:
         return handler_ ? handler_->event_handle() : nullptr;
     }
     [[nodiscard]] ABI::Windows::Graphics::SizeInt32 pool_size() const noexcept { return pool_size_; }
+    [[nodiscard]] uint64_t pool_generation() const noexcept { return pool_gen_; }
 
     /// Drains all queued frames and invokes `fn(ID3D11Texture2D*, SizeInt32)` synchronously on the newest frame.
     /// Automatically recreates the frame pool if monitor resolution changes.
@@ -452,6 +455,7 @@ private:
                 format_,
                 num_buffers_,
                 pool_size_);
+            ++pool_gen_;
         }
         return true;
     }
@@ -467,6 +471,7 @@ private:
     ABI::Windows::Graphics::DirectX::DirectXPixelFormat format_ =
         ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
     ABI::Windows::Graphics::SizeInt32 pool_size_{};
+    uint64_t pool_gen_ = 0;
 };
 
 /// Copies a clamped sub-region from `src_tex` into `dst_tex` on the GPU.
