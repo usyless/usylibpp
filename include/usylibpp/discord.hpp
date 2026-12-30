@@ -7,34 +7,73 @@
 
 namespace usylibpp::discord {
     /**
-     * This isnt exhaustive and probably isnt efficient
+     * Escapes Discord markdown and formatting characters in a single pass.
+     * Also neutralizes @everyone/@here pings (via zero-width space),
+     * ordered-list markers (e.g. "1. "), and bare URL auto-embeds ("://").
      */
-    inline constexpr void escape_chars_inline(std::string& str) {
-        strings::replace_all_inplace(str, "\\", "\\\\"); // backslash itself
-        strings::replace_all_inplace(str, "*", "\\*"); // bold / italics
-        strings::replace_all_inplace(str, "@", "\\@"); // mentions
-        strings::replace_all_inplace(str, ">", "\\>");
-        strings::replace_all_inplace(str, "<", "\\<");
-        strings::replace_all_inplace(str, "#", "\\#"); // channels?
-        strings::replace_all_inplace(str, "-", "\\-"); // lists
-        strings::replace_all_inplace(str, "_", "\\_"); // italic
-        strings::replace_all_inplace(str, "`", "\\`"); // code
-        strings::replace_all_inplace(str, "~", "\\~"); // strikethrough
-        strings::replace_all_inplace(str, "(", "\\("); // url
-        strings::replace_all_inplace(str, ")", "\\)"); // url
-        strings::replace_all_inplace(str, "[", "\\["); // url
-        strings::replace_all_inplace(str, "]", "\\]"); // url
-        strings::replace_all_inplace(str, "{", "\\{"); // idk
-        strings::replace_all_inplace(str, "}", "\\}"); // idk
-        strings::replace_all_inplace(str, "&", "\\&"); // idk
-        strings::replace_all_inplace(str, "|", "\\|"); // spoilers
-        strings::replace_all_inplace(str, "^", "\\^"); // idk
+    [[nodiscard]] inline constexpr std::string escape_chars(const std::string_view str) {
+        std::string ret;
+        ret.reserve(str.size());
+
+        for (std::size_t i = 0; i < str.size(); ++i) {
+            const char c = str[i];
+            switch (c) {
+                case '\\':
+                case '*':
+                case '>':
+                case '<':
+                case '#':
+                case '-':
+                case '+':
+                case '_':
+                case '`':
+                case '~':
+                case '(':
+                case ')':
+                case '[':
+                case ']':
+                case '{':
+                case '}':
+                case '&':
+                case '|':
+                case '^':
+                    ret.push_back('\\');
+                    ret.push_back(c);
+                    break;
+                case '@':
+                    // Backslash alone does not prevent @everyone / @here pings in Discord;
+                    // inserting a zero-width space after '@' neutralizes them cleanly.
+                    ret.push_back('\\');
+                    ret.push_back('@');
+                    ret.append("\xE2\x80\x8B");
+                    break;
+                case '.':
+                    // Prevent ordered list formatting ("1. item") without escaping ordinary periods.
+                    if (i > 0 && str[i - 1] >= '0' && str[i - 1] <= '9' &&
+                        (i + 1 == str.size() || str[i + 1] == ' ' || str[i + 1] == '\t'))
+                    {
+                        ret.push_back('\\');
+                    }
+                    ret.push_back('.');
+                    break;
+                case ':':
+                    // Prevent bare URL auto-linking / embeds ("https://...") without escaping clock times ("4:30").
+                    if (i + 2 < str.size() && str[i + 1] == '/' && str[i + 2] == '/') {
+                        ret.push_back('\\');
+                    }
+                    ret.push_back(':');
+                    break;
+                default:
+                    ret.push_back(c);
+                    break;
+            }
+        }
+
+        return ret;
     }
 
-    [[nodiscard]] inline constexpr std::string escape_chars(const std::string_view str) {
-        std::string ret{str};
-        escape_chars_inline(ret);
-        return ret;
+    inline constexpr void escape_chars_inline(std::string& str) {
+        str = escape_chars(str);
     }
 
     /**
