@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <string_view>
@@ -84,6 +85,9 @@ public:
     FrameArrivedHandler& operator=(FrameArrivedHandler&&) = delete;
 
     [[nodiscard]] HANDLE event_handle() const noexcept { return event_.get(); }
+    [[nodiscard]] int64_t last_arrived_ns() const noexcept {
+        return last_arrived_ns_.load(std::memory_order_acquire);
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) noexcept override {
         if (!ppv) return E_POINTER;
@@ -117,6 +121,10 @@ public:
     HRESULT STDMETHODCALLTYPE Invoke(
         ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool*,
         IInspectable*) noexcept override {
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+        last_arrived_ns_.store(now_ns, std::memory_order_release);
         if (event_) SetEvent(event_.get());
         return S_OK;
     }
@@ -125,6 +133,7 @@ private:
     ~FrameArrivedHandler() = default;
 
     std::atomic<ULONG> refs_{1};
+    std::atomic<int64_t> last_arrived_ns_{0};
     wil::unique_handle event_;
 };
 
@@ -352,6 +361,9 @@ public:
     [[nodiscard]] HANDLE event_handle() const noexcept {
         return handler_ ? handler_->event_handle() : nullptr;
     }
+    [[nodiscard]] int64_t last_frame_arrived_ns() const noexcept {
+        return handler_ ? handler_->last_arrived_ns() : 0ll;
+    }
     [[nodiscard]] ABI::Windows::Graphics::SizeInt32 pool_size() const noexcept { return pool_size_; }
     [[nodiscard]] uint64_t pool_generation() const noexcept { return pool_gen_; }
 
@@ -426,10 +438,6 @@ private:
         }
         if (!latest) return false;
 
-        const auto close_guard = wil::scope_exit([&] {
-            close_winrt_object(latest.get());
-        });
-
         ABI::Windows::Graphics::SizeInt32 content_sz{};
         (void)latest->get_ContentSize(&content_sz);
 
@@ -437,16 +445,23 @@ private:
                              (content_sz.Width != pool_size_.Width || content_sz.Height != pool_size_.Height);
         dirty_valid = accum_dirty_ok && !resized && dirty_rects && !dirty_rects->empty();
 
-        wil::com_ptr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surf;
-        if (FAILED(latest->get_Surface(&surf)) || !surf) return false;
+        {
+            const auto close_guard = wil::scope_exit([&] {
+                close_winrt_object(latest.get());
+                latest.reset();
+            });
 
-        const auto access = surf.try_query<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-        if (!access) return false;
+            wil::com_ptr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surf;
+            if (FAILED(latest->get_Surface(&surf)) || !surf) return false;
 
-        wil::com_ptr<ID3D11Texture2D> tex;
-        if (FAILED(access->GetInterface(IID_PPV_ARGS(&tex))) || !tex) return false;
+            const auto access = surf.try_query<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+            if (!access) return false;
 
-        fn(tex.get(), content_sz);
+            wil::com_ptr<ID3D11Texture2D> tex;
+            if (FAILED(access->GetInterface(IID_PPV_ARGS(&tex))) || !tex) return false;
+
+            fn(tex.get(), content_sz);
+        }
 
         if (resized && winrt_dev_) {
             pool_size_ = content_sz;
